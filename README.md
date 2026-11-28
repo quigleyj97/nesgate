@@ -39,6 +39,14 @@ background tiles to the screen. It is currently unimplemented.
 
 No mappers are currently implemented.
 
+### Utility Cores
+
+Some RTL blocks are also implemented as top-level cores:
+
+ - @subpage ClockDivider
+ - @subpage PhasedClockGen
+ - @ref blinky (a test core for verifying basic synthesis end-to-end)
+
 ## Building from source
 
 ### Prerequisites
@@ -118,4 +126,4 @@ Right now, there's only one target supported- the ULX3S with the ECP5-85k. I
 plan to extend the synthesis script to allow compilation for other targets as
 well, but we'll cross that bridge when we get there.
 
-@subpage cores
+For information on supported targets, see @subpage Nesgate_Targets
