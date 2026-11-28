@@ -23,7 +23,7 @@ the APU, DMA controller, and a test region.
     - [x] @ref frame_counter
     - [x] @ref length_decoder
     - [x] @ref square_channel
-    - [x] @ref triange_channel
+    - [x] @ref triangle_channel
     - [x] @ref noise_channel
     - [x] @ref envelope_unit
     - [x] @ref dpcm_channel

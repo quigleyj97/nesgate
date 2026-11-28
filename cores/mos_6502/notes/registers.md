@@ -1,4 +1,4 @@
-# 6502 Registers {#6502_Registers}
+# 6502 Registers {#MOS_6502_Registers}
 
 The 6502 has quite a few registers, and most of them aren't anything
 particularly special (eg, the data output register just takes the DB bus and

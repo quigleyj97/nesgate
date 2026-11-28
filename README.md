@@ -14,6 +14,8 @@ See the [programming section](#HProgramming) for instructions on how to upload t
 
 ### MOS 6502
 
+@subpage MOS6502
+
 The 6502 core has substantial portions of the datapath implemented, with a working
 Arithmetic Logic Unit (ALU), register file, instruction decoder, random logic,
 and data buses. BCD is unimplemented right now.
@@ -21,6 +23,8 @@ and data buses. BCD is unimplemented right now.
 ![Diagram of currently implemented components](./images/implemented.drawio.svg)
 
 ### Ricoh 2A03
+
+@subpage Ricoh2A03
 
 The 2A03 core extends the 6502 core, adding the Audio Processing Unit (APU),
 Sprite Direct Memory Access (DMA) controller, debug registers, APU register

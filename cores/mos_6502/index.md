@@ -15,7 +15,7 @@ Reference: @ref mos_6502
 - @subpage MOS_6502_clocks
 - @subpage MOS_6502_Signals
 - @subpage MOS_6502_Datapath_Notes
-- @subpage 6502_Registers
+- @subpage MOS_6502_Registers
 
 ## A note on signal names
 
