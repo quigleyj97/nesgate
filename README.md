@@ -32,8 +32,13 @@ decoder, and the internal address mux.
 
 ### Ricoh 2C02
 
+@subpage Ricoh2C02
+
 The 2C02, or the Pixel Processing Unit (PPU), handles rendering sprites and
-background tiles to the screen. It is currently unimplemented.
+background tiles to the screen, as well as handling sprite 0 collision detection
+and data reads/writes to CHR ROM.
+
+![Diagram of currently implemented PPU elements](./cores/ricoh_2c02/notes/implemented.drawio.svg)
 
 ### Mappers
 
