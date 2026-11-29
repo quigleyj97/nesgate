@@ -3,7 +3,7 @@ use ieee.std_logic_1164.all;
 
 --! @file
 --! @brief The sprite DMA controller, which copies a page of memory to the
---! PPU's `$2004`, and stalls the CPU while it does
+--! PPU's `$OAMDATA`, and stalls the CPU while it does
 --! @details Writing `$4014` stores the page in the high address register,
 --! clears the 8-bit low address counter, and sets the start flip-flop, which
 --! drops @ref Ricoh_2A03_Signal_RDY straight away. The 6502 ignores `RDY`
@@ -16,7 +16,7 @@ use ieee.std_logic_1164.all;
 --!
 --! 1. The ACLK1 half reads the next byte from memory (`SPR/CPU`), and the
 --!    @ref dma_buffer latches it.
---! 2. The ACLK2 half writes it to `$2004` (`SPR/PPU`). ACLK2 also steps the
+--! 2. The ACLK2 half writes it to `$OAMDATA` (`SPR/PPU`). ACLK2 also steps the
 --!    low address counter (`SPRS`).
 --!
 --! The step after the counter's carry out (`SPRE`, latched during ACLK1),

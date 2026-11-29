@@ -5,7 +5,7 @@ use ieee.std_logic_1164.all;
 --! @brief The sprite DMA buffer, and the data and R/W pins' direction control
 --! @details The buffer is a latch on the internal data bus, open during every
 --! Phi2, so it always holds the last byte on the bus. While the
---! @ref sprite_dma writes to `$2004` (@ref Ricoh_2A03_Signal_SPR_PPU), it
+--! @ref sprite_dma writes to `$OAMDATA` (@ref Ricoh_2A03_Signal_SPR_PPU), it
 --! drives that byte back onto the bus, which is the byte the DMA read in the
 --! cycle before.
 --!

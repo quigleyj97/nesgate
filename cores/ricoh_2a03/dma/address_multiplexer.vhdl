@@ -9,7 +9,7 @@ use ieee.std_logic_1164.all;
 --!
 --! | Select                             | Source                            |
 --! |------------------------------------|-----------------------------------|
---! | @ref Ricoh_2A03_Signal_SPR_PPU     | `$2004`, the PPU's OAM data port  |
+--! | @ref Ricoh_2A03_Signal_SPR_PPU     | `$OAMDATA`, the PPU's OAM data port  |
 --! | @ref Ricoh_2A03_Signal_SPR_CPU     | The sprite DMA's address          |
 --! | @ref Ricoh_2A03_Signal_DMCAB       | The DMC's sample address          |
 --! | `CPU/AB`: none of the above        | The CPU's address bus             |

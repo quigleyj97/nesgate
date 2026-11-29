@@ -99,7 +99,7 @@ SPRITE_DMA_STALLS: list[int] = []
 
 @cocotb.test()
 async def test_sprite_dma(dut: "DUT"):
-    """A sprite DMA copies the page to $2004, a read then a write per byte,
+    """A sprite DMA copies the page to $OAMDATA, a read then a write per byte,
     and stalls the CPU for 513 or 514 cycles."""
     stall = await sprite_dma(dut, [])
     assert stall in (513, 514), f"Stalled for {stall} cycles"

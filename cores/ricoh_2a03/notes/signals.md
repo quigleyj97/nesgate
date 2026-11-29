@@ -146,7 +146,7 @@ The sprite DMA is reading a byte from memory this cycle, so the
 
 ### `SPR/PPU` Sprite DMA write {#Ricoh_2A03_Signal_SPR_PPU}
 
-The sprite DMA is writing the byte it read to `$2004` this cycle. The
-@ref address_multiplexer puts `$2004` on the pins, the @ref dma_buffer drives
+The sprite DMA is writing the byte it read to `$OAMDATA` this cycle. The
+@ref address_multiplexer puts `$OAMDATA` on the pins, the @ref dma_buffer drives
 the byte onto the bus, and the R/W pin goes low. Visual 2A03: node 10764
 `ab_use_spr_w`.

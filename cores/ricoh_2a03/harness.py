@@ -9,7 +9,7 @@ with the 2A03's differences:
 - After every cycle it records the channel outputs, so a test can check the
   waveform a program makes, cycle by cycle, and the `/IN0` and `/IN1` pins.
 
-The sprite DMA's writes to `$2004` show up in the trace as writes, and the
+The sprite DMA's writes to `$OAMDATA` show up in the trace as writes, and the
 DMC's sample fetches as reads, like any other bus cycle.
 """
 

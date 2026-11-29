@@ -2,8 +2,8 @@
 NESdev's PPU registers and NMI pages.
 
 The flag is set at dot 1 of line 241 and cleared at dot 1 of the pre-render
-line, and by reading `$2002`. `/INT` is low while the flag and `$2000` bit 7
-are both set. Reading `$2002` just as the flag is set reads it clear and
+line, and by reading `$PPUSTATUS`. `/INT` is low while the flag and `$PPUCTRL` bit 7
+are both set. Reading `$PPUSTATUS` just as the flag is set reads it clear and
 suppresses it, and the interrupt, for the frame.
 
 The testbench plays the timing generator: `VSET` rises during the `/PCLK` of
@@ -40,7 +40,7 @@ async def start_vblank(dut: "DUT", clock: PixelClock):
 
 
 async def read_2002(dut: "DUT", clock: PixelClock, dots: int = 2) -> int:
-    """Read `$2002` for `dots` dots, as a CPU read lasting about 1.5 dots
+    """Read `$PPUSTATUS` for `dots` dots, as a CPU read lasting about 1.5 dots
     does, starting at a PCLK. Returns bit 7."""
     dut.read_R2.value = 1
     await clock.run(dots)
@@ -68,7 +68,7 @@ async def test_set_at_dot_1(dut: "DUT"):
 
 @cocotb.test()
 async def test_read_clears(dut: "DUT"):
-    """Reading `$2002` returns the flag in bit 7 and clears it: the
+    """Reading `$PPUSTATUS` returns the flag in bit 7 and clears it: the
     interrupt ends, and the next read returns 0."""
     clock = await setup(dut)
     await start_vblank(dut, clock)
@@ -115,7 +115,7 @@ async def test_pre_render_clears(dut: "DUT"):
 
 @cocotb.test()
 async def test_enable(dut: "DUT"):
-    """With `$2000` bit 7 clear the flag still sets, but there's no
+    """With `$PPUCTRL` bit 7 clear the flag still sets, but there's no
     interrupt. Setting the bit during VBlank raises it at once."""
     clock = await setup(dut, enable=0)
     await start_vblank(dut, clock)

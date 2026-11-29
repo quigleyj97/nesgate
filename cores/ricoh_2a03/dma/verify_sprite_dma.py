@@ -3,7 +3,7 @@ behaviour.
 
 After a write to $4014, the CPU is stalled for 513 or 514 cycles: one or two
 cycles to line up with an APU cycle, then 256 pairs of a read from the page
-and a write to $2004.
+and a write to $OAMDATA.
 """
 
 from dataclasses import dataclass
@@ -82,7 +82,7 @@ def check_transfer(cycles: list[Cycle], page: int) -> int:
 
 @cocotb.test()
 async def test_transfer(dut: "DUT"):
-    """A DMA reads each byte of the page in turn and writes it to $2004,
+    """A DMA reads each byte of the page in turn and writes it to $OAMDATA,
     stalling the CPU for 513 or 514 cycles."""
     clock = await setup(dut)
     stalls = []

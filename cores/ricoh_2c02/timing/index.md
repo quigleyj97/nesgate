@@ -15,7 +15,7 @@ the VBlank interrupt:
   dot skipped on every other frame.
 - @ref frame_timing wires the counters, the decoder and the timing
   generator into the loop that times a frame.
-- @ref vblank_interrupt holds the VBlank flag (`$2002` bit 7) and drives
+- @ref vblank_interrupt holds the VBlank flag (`$PPUSTATUS` bit 7) and drives
   `/INT`.
 
 ## Testing
