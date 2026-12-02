@@ -3,7 +3,7 @@
 set -x
 set -e
 
-FILES="../cores/dvi/bit_counter.vhdl ../cores/dvi/tmds_encoder.vhdl ../cores/dvi/tmds_serializer.vhdl ../cores/dvi/dvi_controller.vhdl"
+FILES="../cores/video/bit_counter.vhdl ../cores/video/tmds_encoder.vhdl ../cores/video/tmds_serializer.vhdl ../cores/video/dvi_controller.vhdl"
 
 pushd $1
 eval "$GHDL -i $FILES"
