@@ -1,0 +1,36 @@
+#!/bin/bash
+
+set -x
+set -e
+
+FILES="../cores/ricoh_2c02/timing/pixel_clock.vhdl \
+    ../cores/ricoh_2c02/timing/hv_counter.vhdl \
+    ../cores/ricoh_2c02/timing/hv_decoder.vhdl \
+    ../cores/ricoh_2c02/timing/ppu_timing_generator.vhdl \
+    ../cores/ricoh_2c02/timing/frame_timing.vhdl \
+    ../cores/ricoh_2c02/timing/vblank_interrupt.vhdl \
+    ../cores/ricoh_2c02/registers/ppu_register_decoder.vhdl \
+    ../cores/ricoh_2c02/registers/control_registers.vhdl \
+    ../cores/ricoh_2c02/registers/clipper.vhdl \
+    ../cores/ricoh_2c02/sprites/oam.vhdl \
+    ../cores/ricoh_2c02/sprites/sprite_comparator.vhdl \
+    ../cores/ricoh_2c02/sprites/sprite_evaluation.vhdl \
+    ../cores/ricoh_2c02/sprites/sprite_lane.vhdl \
+    ../cores/ricoh_2c02/sprites/object_fifo.vhdl \
+    ../cores/ricoh_2c02/sprites/sprite_unit.vhdl \
+    ../cores/ricoh_2c02/data_reader/scroll_registers.vhdl \
+    ../cores/ricoh_2c02/data_reader/tile_counters.vhdl \
+    ../cores/ricoh_2c02/data_reader/pattern_address_register.vhdl \
+    ../cores/ricoh_2c02/data_reader/ppu_address_multiplexer.vhdl \
+    ../cores/ricoh_2c02/data_reader/background_color.vhdl \
+    ../cores/ricoh_2c02/vram/vram_controller.vhdl \
+    ../cores/ricoh_2c02/vram/read_buffer.vhdl \
+    ../cores/ricoh_2c02/video/picture_multiplexer.vhdl \
+    ../cores/ricoh_2c02/video/sprite_zero_hit.vhdl \
+    ../cores/ricoh_2c02/video/color_ram.vhdl \
+    ../cores/ricoh_2c02/video/video_generator.vhdl \
+    ../cores/ricoh_2c02/ricoh_2c02.vhdl"
+
+pushd $1
+eval "$GHDL -i $FILES"
+popd

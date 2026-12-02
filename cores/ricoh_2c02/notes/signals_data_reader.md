@@ -1,4 +1,4 @@
-## Data reader signals
+# Data reader signals #{Ricoh_2C02_Data_Signals}
 
 ### `FH` Fine X scroll {#Ricoh_2C02_Signal_FH}
 
@@ -146,13 +146,13 @@ The ALE pin, from the @ref vram_controller: high while AD0-AD7 carry the low
 address byte, for the external latch. The die makes it inverted, as `/ALE`.
 Visual 2C02: node 1593 `/_ale`.
 
-### `RD` Read {#Ricoh_2C02_Signal_RD}
+### `RD` VRAM read {#Ricoh_2C02_Signal_VRAM_RD}
 
 The `/RD` pin, inverted, from the @ref vram_controller: high through the
 data dot of each rendering fetch, and during
 @ref Ricoh_2C02_Signal_PD_RB. Visual 2C02: node 1960 `_rd`.
 
-### `WR` Write {#Ricoh_2C02_Signal_WR}
+### `WR` VRAM write {#Ricoh_2C02_Signal_VRAM_WR}
 
 The `/WR` pin, inverted, from the @ref vram_controller: high during
 @ref Ricoh_2C02_Signal_DB_PAR, unless the address is in the palette

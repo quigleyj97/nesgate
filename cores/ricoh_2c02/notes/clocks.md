@@ -37,6 +37,8 @@ a phase or a dot later, depending on how many latches they pass through.
 
 During reset (@ref Ricoh_2C02_Signal_RES), the divider stops with PCLK high.
 
+Visual 2C02: node 106 `pclk0` (PCLK), node 58 `pclk1` (`/PCLK`).
+
 ## Metaclock
 
 Every latch is sampled on the @ref metaclock while its enable is high, like

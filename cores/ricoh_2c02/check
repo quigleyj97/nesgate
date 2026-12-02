@@ -1,0 +1,38 @@
+#!/bin/bash
+
+# Check that every entity in this core analyzes and synthesizes on its own.
+# Run by `synth` after every core has been imported. $1 is the build directory.
+
+set -e
+
+ENTITIES=(
+    pixel_clock
+    hv_counter
+    hv_decoder
+    ppu_timing_generator
+    frame_timing
+    vblank_interrupt
+    ppu_register_decoder
+    control_registers
+    clipper
+    oam
+    sprite_comparator
+    sprite_evaluation
+    sprite_lane
+    object_fifo
+    sprite_unit
+    scroll_registers
+    tile_counters
+    pattern_address_register
+    ppu_address_multiplexer
+    background_color
+    vram_controller
+    read_buffer
+    picture_multiplexer
+    sprite_zero_hit
+    color_ram
+    video_generator
+    ricoh_2c02
+)
+
+"$(dirname "$0")/../../util/synth_check" "$1" "${ENTITIES[@]}"

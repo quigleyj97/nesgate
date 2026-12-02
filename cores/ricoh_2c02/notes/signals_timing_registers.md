@@ -1,13 +1,4 @@
-## Clocks
-
-### `PCLK` Pixel clock {#Ricoh_2C02_PCLK}
-
-The master clock (`CLK`) divided by four, by the @ref pixel_clock. Every part
-of the PPU except the video phase shifter runs on its two phases, PCLK and
-`/PCLK`, which are always complementary. A dot is a PCLK phase followed by a
-`/PCLK` phase. The H and V counters move during PCLK, so most logic latches
-what it needs during `/PCLK`. Visual 2C02: node 106 `pclk0` (PCLK), node 58
-`pclk1` (`/PCLK`).
+# Timing and Register Signals {#Ricoh_2C02_Timing}
 
 ## Timing generator signals
 

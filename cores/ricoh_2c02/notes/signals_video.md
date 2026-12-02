@@ -1,4 +1,4 @@
-## Video signals
+## Video signals {#Ricoh_2C02_Video_Signals}
 
 ### `PAL` Palette address {#Ricoh_2C02_Signal_PAL}
 
