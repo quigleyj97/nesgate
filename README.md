@@ -50,6 +50,7 @@ Some RTL blocks are also implemented as top-level cores:
 
  - @subpage ClockDivider
  - @subpage PhasedClockGen
+ - @subpage Video
  - @ref blinky (a test core for verifying basic synthesis end-to-end)
 
 ## Building from source

@@ -1,0 +1,10 @@
+#!/bin/bash
+
+set -x
+set -e
+
+FILES="../cores/dvi/bit_counter.vhdl ../cores/dvi/tmds_encoder.vhdl ../cores/dvi/tmds_serializer.vhdl ../cores/dvi/dvi_controller.vhdl"
+
+pushd $1
+eval "$GHDL -i $FILES"
+popd

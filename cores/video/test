@@ -1,0 +1,13 @@
+#!/bin/bash
+
+set -x
+set -e
+
+D=./cores/dvi
+
+pushd $1
+python -m util.run_cocotb bit_counter cores.dvi.verify_bit_counter $D/bit_counter.vhdl
+python -m util.run_cocotb tmds_encoder cores.dvi.verify_tmds_encoder $D/bit_counter.vhdl $D/tmds_encoder.vhdl
+python -m util.run_cocotb tmds_serializer cores.dvi.verify_tmds_serializer $D/tmds_serializer.vhdl
+python -m util.run_cocotb dvi_controller cores.dvi.verify_dvi_controller $D/bit_counter.vhdl $D/tmds_encoder.vhdl $D/tmds_serializer.vhdl $D/dvi_controller.vhdl
+popd
