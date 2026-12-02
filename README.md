@@ -38,7 +38,7 @@ The 2C02, or the Pixel Processing Unit (PPU), handles rendering sprites and
 background tiles to the screen, as well as handling sprite 0 collision detection
 and data reads/writes to CHR ROM.
 
-![Diagram of currently implemented PPU elements](./cores/ricoh_2c02/notes/implemented.drawio.svg)
+![Diagram of currently implemented PPU elements](./images/implemented-2c02.drawio.svg)
 
 ### Mappers
 
