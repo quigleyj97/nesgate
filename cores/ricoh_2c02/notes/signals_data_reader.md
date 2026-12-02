@@ -1,4 +1,4 @@
-# Data reader signals #{Ricoh_2C02_Data_Signals}
+# Data reader signals {#Ricoh_2C02_Data_Signals}
 
 ### `FH` Fine X scroll {#Ricoh_2C02_Signal_FH}
 
