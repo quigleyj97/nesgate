@@ -9,6 +9,7 @@ the CPU wherever the last test left it, and relies on reset to recover.
 """
 
 import os
+from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING
 
 import cocotb
@@ -1196,6 +1197,159 @@ async def test_netlist_programs(dut: "DUT"):
         if failure is not None:
             failures.append(failure)
     assert_no_divergence(failures, NETLIST_PROGRAMS)
+
+
+# The stimulus tests drive the input pins of both the CPU and the netlist. Each
+# runs one opcode, from memory full of NOPs, and starts the stimulus at each
+# half-cycle of the longest instruction, counted from the opcode fetch.
+
+
+def stimulus_opcodes() -> list[int]:
+    """The opcodes the stimulus tests run: `netlist.TIMING_OPCODES`, unless
+    NETLIST_STIMULUS_OPCODES is `all` or a comma-separated list of opcodes in
+    hex."""
+    choice = os.getenv("NETLIST_STIMULUS_OPCODES", "")
+    if choice == "all":
+        return netlist.COMPARED_OPCODES
+    if choice:
+        return [int(opcode, 16) for opcode in choice.split(",")]
+    return netlist.TIMING_OPCODES
+
+
+STIMULUS_OPCODES = [cocotb.Param(opcode, netlist.opcode_name(opcode)) for opcode in stimulus_opcodes()]
+#: The half-cycles a stimulus starts at, from the opcode fetch: every
+#: half-cycle of the longest instruction (8 cycles)
+STIMULUS_OFFSETS = range(16)
+#: N, V, Z, C and I
+FLAGS = 0b1100_0111
+I_FLAG = 0b0000_0100
+
+
+def flag_settings(opcode: int, offset: int) -> list[int]:
+    """P for one offset: N, V, Z, C and I set at odd offsets and clear at
+    even ones. A branch runs both, since its timing depends on whether it's
+    taken."""
+    if netlist.is_branch(opcode):
+        return [0, FLAGS]
+    return [FLAGS if offset % 2 else 0]
+
+
+async def check_stimulus(
+    dut: "DUT",
+    opcode: int,
+    changes: Callable[[int], list[netlist.PinChange]],
+    cycles: int,
+    interrupt_disable: bool | None = None,
+    offsets: Iterable[int] = STIMULUS_OFFSETS,
+):
+    """Run `opcode` with `changes(offset)` driving the pins at each offset,
+    for `cycles` cycles from its fetch, and fail if any run diverges from the
+    netlist. `interrupt_disable` sets or clears I, instead of following
+    `flag_settings`."""
+    comparison = await netlist.NetlistComparison.start(dut)
+    failures = []
+    runs = 0
+    for offset in offsets:
+        for variant, p in enumerate(flag_settings(opcode, offset)):
+            if interrupt_disable is not None:
+                p = p | I_FLAG if interrupt_disable else p & ~I_FLAG
+            failure = await comparison.check_stimulus(opcode, 2 * offset + variant, p, changes(offset), cycles)
+            runs += 1
+            if failure is not None:
+                failures.append(failure)
+    assert_no_divergence(failures, runs)
+
+
+@cocotb.skipif(NO_NETLIST, reason=NO_NETLIST_REASON)
+@cocotb.test()
+@cocotb.parametrize(opcode=STIMULUS_OPCODES)
+async def test_netlist_nmi(dut: "DUT", opcode: int):
+    """/NMI goes low for 4 cycles: the NMI is taken at the same point, with
+    the same sequence, as on the netlist."""
+    await check_stimulus(
+        dut, opcode, lambda k: [netlist.PinChange(k, "nmi", 0), netlist.PinChange(k + 8, "nmi", 1)], cycles=24
+    )
+
+
+@cocotb.skipif(NO_NETLIST, reason=NO_NETLIST_REASON)
+@cocotb.test()
+@cocotb.parametrize(opcode=STIMULUS_OPCODES)
+async def test_netlist_irq(dut: "DUT", opcode: int):
+    """/IRQ goes low and stays low: with I clear, the IRQ is taken at the same
+    point as on the netlist. With I set from before the opcode, it's taken
+    only once something clears I (CLI, PLP or RTI), as late as on the
+    netlist."""
+    await check_stimulus(dut, opcode, lambda k: [netlist.PinChange(k, "irq", 0)], cycles=24, interrupt_disable=False)
+    # Offsets 0 and 1 only pick the flags here: /IRQ goes low during PLP, two
+    # cycles before the opcode
+    await check_stimulus(
+        dut, opcode, lambda _: [netlist.PinChange(-4, "irq", 0)], cycles=24, interrupt_disable=True, offsets=range(2)
+    )
+
+
+@cocotb.skipif(NO_NETLIST, reason=NO_NETLIST_REASON)
+@cocotb.test()
+@cocotb.parametrize(opcode=STIMULUS_OPCODES)
+async def test_netlist_rdy(dut: "DUT", opcode: int):
+    """RDY goes low for 2 cycles: the CPU stalls on the same cycles as the
+    netlist (reads, but not writes)."""
+    await check_stimulus(
+        dut, opcode, lambda k: [netlist.PinChange(k, "rdy", 0), netlist.PinChange(k + 4, "rdy", 1)], cycles=24
+    )
+
+
+def reset_pulse(start: int) -> list[netlist.PinChange]:
+    """/RES low from `start` for 4 cycles, released at the start of a Phi1
+    (an even half-cycle, since the opcode fetch is at one)."""
+    return [netlist.PinChange(start, "res", 0), netlist.PinChange(start + 8 + start % 2, "res", 1)]
+
+
+@cocotb.skipif(NO_NETLIST, reason=NO_NETLIST_REASON)
+@cocotb.test()
+@cocotb.parametrize(opcode=STIMULUS_OPCODES)
+async def test_netlist_res(dut: "DUT", opcode: int):
+    """/RES goes low for 4 cycles: the CPU does the same while /RES is held
+    (it keeps reading, and finishes a write it's started), and runs the same
+    reset sequence, as the netlist."""
+    await check_stimulus(dut, opcode, reset_pulse, cycles=36)
+
+
+@cocotb.skipif(NO_NETLIST, reason=NO_NETLIST_REASON)
+@cocotb.test()
+async def test_netlist_nmi_pulses(dut: "DUT"):
+    """/NMI pulses of 1 to 6 half-cycles, at each offset into a NOP: the
+    NMI is taken, or missed, as on the netlist."""
+    comparison = await netlist.NetlistComparison.start(dut)
+    failures = []
+    runs = 0
+    for width in range(1, 7):
+        for k in STIMULUS_OFFSETS:
+            pulse = [netlist.PinChange(k, "nmi", 0), netlist.PinChange(k + width, "nmi", 1)]
+            failure = await comparison.check_stimulus(0xEA, 16 * width + k, 0, pulse, cycles=24)
+            runs += 1
+            if failure is not None:
+                failures.append(failure)
+    assert_no_divergence(failures, runs)
+
+
+@cocotb.skipif(NO_NETLIST, reason=NO_NETLIST_REASON)
+@cocotb.test()
+async def test_netlist_res_during_nmi(dut: "DUT"):
+    """/NMI goes low, then /RES 0 to 15 half-cycles later, before or while
+    the NMI is taken: the CPU handles the NMI and the reset as the netlist
+    does."""
+    comparison = await netlist.NetlistComparison.start(dut)
+    failures = []
+    runs = 0
+    for opcode in (0xEA, 0xAD, 0x8D, 0xEE, 0x20, 0x48):
+        for gap in STIMULUS_OFFSETS:
+            reset = reset_pulse(2 + gap)
+            changes = [netlist.PinChange(2, "nmi", 0), *reset, netlist.PinChange(reset[1].half_cycle + 30, "nmi", 1)]
+            failure = await comparison.check_stimulus(opcode, gap, 0, changes, cycles=36)
+            runs += 1
+            if failure is not None:
+                failures.append(failure)
+    assert_no_divergence(failures, runs)
 
 
 # endregion

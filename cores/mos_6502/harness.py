@@ -106,6 +106,11 @@ class Mos6502Harness:
         # from the rising edge that samples them
         await FallingEdge(dut.metaclock)
 
+    def release_pins(self):
+        """Return every input pin but the clocks to its idle level, e.g. after
+        a test has driven /IRQ or RDY."""
+        self._idle_pins()
+
     def _idle_pins(self):
         """Set every input pin but the clocks to its idle level. A harness for
         a chip with other pins (like the 2A03, which has no RDY) overrides
@@ -174,15 +179,25 @@ class Mos6502Harness:
         high during the sequence too, for the BRK it injects, so it can't
         tell where the sequence ends.) The trace is cleared, so it starts at
         the first opcode fetch.
+
+        The CPU keeps running whatever is in memory while /RES is held, and
+        that code can read $FFFD as data, so the sequence ends at the first
+        read of $FFFC followed by one of $FFFD: the vector's two bytes.
         """
         self._pending = None
         self.dut.reset_pin_n_RES.value = 0
         await self.cycles(held_cycles)
         self.dut.reset_pin_n_RES.value = 1
         self.trace.clear()
-        sequence = await self.run_until(
-            lambda c: c.read and c.address == RESET_VECTOR + 1, max_cycles=16
-        )
+        previous: list[BusCycle] = []
+
+        def vector_read(c: BusCycle) -> bool:
+            low = previous[-1] if previous else None
+            previous.append(c)
+            return c.read and c.address == RESET_VECTOR + 1 and low is not None and low.read \
+                and low.address == RESET_VECTOR
+
+        sequence = await self.run_until(vector_read, max_cycles=16)
         self.trace.clear()
         return sequence
 

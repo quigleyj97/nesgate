@@ -20,6 +20,9 @@ one. A few aren't compared: the flags' load lines (`DB/P`, `IR5/C` and so on),
 which the netlist doesn't name, and the program counter's carries `PCLC` and
 `PCHC`, which aren't control lines (the address pins check the PC).
 
+`PinChange`s drive the input pins of both the same way, half-cycle by
+half-cycle, to compare interrupts, stalls and resets.
+
 rustic6502 is optional, so tests check `available()` first. It may not match
 the real chip on ANE (0x8B) and LXA (0xAB), whose results depend on analog
 effects, so those two opcodes aren't compared.
@@ -29,12 +32,18 @@ import random
 import shutil
 import subprocess
 import tempfile
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from cores.mos_6502.harness import RESET_VECTOR, BusCycle, Mos6502Harness
+from cores.mos_6502.harness import (
+    IRQ_VECTOR,
+    NMI_VECTOR,
+    RESET_VECTOR,
+    BusCycle,
+    Mos6502Harness,
+)
 
 if TYPE_CHECKING:
     from mos_6502 import Mos6502 as DUT
@@ -170,6 +179,52 @@ def _format(name: str, value: int | None) -> str:
 
 # endregion
 
+# region Stimulus
+
+#: The input pins a stimulus can drive: the name rustic6502 knows each by, and
+#: its port on `mos_6502`
+PINS: dict[str, str] = {
+    "res": "reset_pin_n_RES",
+    "irq": "irq_pin_n_IRQ",
+    "nmi": "nmi_pin_n_NMI",
+    "rdy": "ready_pin_RDY",
+}
+
+
+@dataclass(frozen=True)
+class PinChange:
+    """Sets an input pin to a level from the start of a half-cycle on,
+    counting from the first opcode fetch after reset (half-cycle 0 is its
+    Phi1). The level is the pin's, so 0 asserts /RES, /IRQ and /NMI.
+
+    rustic6502 makes a change at `#T` once half-cycle T has settled, but the
+    latches that are open during T still take the new level before the next
+    clock edge. The CPU's latches only sample their inputs while their phase
+    is high, so to match, the CPU gets the new level for all of half-cycle T.
+    """
+
+    half_cycle: int
+    pin: str
+    level: int
+
+
+def stimulus_vcd(changes: Iterable[PinChange]) -> str:
+    """The changes as a Value Change Dump, for rustic6502's `--stimulus`."""
+    ordered = sorted(changes, key=lambda change: change.half_cycle)
+    pins = sorted({change.pin for change in ordered})
+    ids = {pin: chr(ord("!") + i) for i, pin in enumerate(pins)}
+    lines = [f"$var wire 1 {ids[pin]} {pin} $end" for pin in pins] + ["$enddefinitions $end"]
+    time = None
+    for change in ordered:
+        if change.half_cycle != time:
+            time = change.half_cycle
+            lines.append(f"#{time}")
+        lines.append(f"{change.level}{ids[change.pin]}")
+    return "\n".join(lines) + "\n"
+
+
+# endregion
+
 # region Sampling
 
 
@@ -211,10 +266,12 @@ def _bits(row: dict[str, int], prefix: str, bits: Iterable[int] = range(8)) -> i
     return sum(row[f"{prefix}{i}"] << i for i in bits)
 
 
-def run_netlist(memory: bytes, cycles: int, netlist: str | None = None) -> list[CycleSample]:
+def run_netlist(
+    memory: bytes, cycles: int, netlist: str | None = None, stimulus: Sequence[PinChange] = ()
+) -> list[CycleSample]:
     """Reset the netlist into `memory` and run it for `cycles` cycles, from the
-    first opcode fetch. `netlist` is a netlist file for rustic6502, or None for
-    the 6502 built into it."""
+    first opcode fetch, while `stimulus` drives its input pins. `netlist` is a
+    netlist file for rustic6502, or None for the 6502 built into it."""
     nodes = _netlist_nodes()
     with tempfile.TemporaryDirectory() as tmp:
         image, trace = Path(tmp) / "memory.bin", Path(tmp) / "trace.txt"
@@ -225,6 +282,10 @@ def run_netlist(memory: bytes, cycles: int, netlist: str | None = None) -> list[
         ]  # fmt: skip
         if netlist is not None:
             command += ["--netlist", netlist]
+        if stimulus:
+            vcd = Path(tmp) / "stimulus.vcd"
+            vcd.write_text(stimulus_vcd(stimulus))
+            command += ["--stimulus", str(vcd)]
         result = subprocess.run(command, check=False, capture_output=True, text=True)
         if result.returncode != 0:
             raise NetlistError(f"rustic6502 failed:\n{result.stderr}")
@@ -340,6 +401,10 @@ def describe(
 
 # region Programs
 
+NOP = 0xEA
+#: Where `nop_image` points the NMI and IRQ/BRK vectors
+HANDLER = 0x0300
+
 #: Where every program starts. The prologue runs from here, and the code under
 #: test follows it, at `CODE`.
 ORIGIN = 0x0400
@@ -359,6 +424,9 @@ def prologue(a: int, x: int, y: int) -> list[int]:
 
 
 CODE = ORIGIN + len(prologue(0, 0, 0))
+#: How many cycles the prologue takes, so the opcode at `CODE` is fetched in
+#: this cycle
+PROLOGUE_CYCLES = 14
 
 
 @dataclass(frozen=True)
@@ -378,7 +446,25 @@ def random_image(rng: random.Random, p: int, code: Iterable[int] = ()) -> tuple[
     """64 KiB of random bytes, with the prologue at `ORIGIN` setting random A,
     X and Y and the given P, followed by `code` at `CODE`. Random bytes follow
     the code, and every address the code reaches holds random data."""
-    memory = bytearray(rng.randbytes(0x10000))
+    return _with_program(bytearray(rng.randbytes(0x10000)), rng, p, code)
+
+
+def nop_image(rng: random.Random, p: int, code: Iterable[int] = ()) -> tuple[bytes, Setup]:
+    """Like `random_image`, but filled with NOPs instead of random bytes, and
+    with the NMI and IRQ/BRK vectors pointing to `HANDLER`. Wherever the code
+    jumps, branches, returns or takes an interrupt to, the CPU runs NOPs from
+    there, so nothing after the code can change the result.
+
+    The handler isn't at $EAEA, where every pointer read from the NOPs
+    points, so that a store through one (`STA ($nn,X)`) can't replace it."""
+    memory = bytearray([NOP] * 0x10000)
+    for vector in (NMI_VECTOR, IRQ_VECTOR):
+        memory[vector] = HANDLER & 0xFF
+        memory[vector + 1] = HANDLER >> 8
+    return _with_program(memory, rng, p, code)
+
+
+def _with_program(memory: bytearray, rng: random.Random, p: int, code: Iterable[int]) -> tuple[bytes, Setup]:
     setup = Setup(rng.randrange(0x100), rng.randrange(0x100), rng.randrange(0x100), p)
     program = prologue(setup.a, setup.x, setup.y) + list(code)
     memory[ORIGIN : ORIGIN + len(program)] = bytes(program)
@@ -386,6 +472,48 @@ def random_image(rng: random.Random, p: int, code: Iterable[int] = ()) -> tuple[
     memory[RESET_VECTOR] = ORIGIN & 0xFF
     memory[RESET_VECTOR + 1] = ORIGIN >> 8
     return bytes(memory), setup
+
+
+#: One opcode of each timing class, every branch, and the instructions that
+#: change the stack or the I flag: what the stimulus tests run by default,
+#: since an interrupt, stall or reset depends on where in which kind of
+#: instruction it arrives
+TIMING_OPCODES = [
+    0xEA, 0x0A, 0xA9,  # NOP (implied), ASL A (accumulator), LDA # (immediate)
+    0xA5, 0x85, 0xE6,  # zero page: read, write, read-modify-write
+    0xB5, 0x95, 0xF6,  # zero page,X
+    0xB6,  # LDX zero page,Y
+    0xAD, 0x8D, 0xEE,  # absolute
+    0xBD, 0x9D, 0xFE,  # absolute,X (a read takes a cycle more if it crosses a page)
+    0xB9, 0x99,  # absolute,Y
+    0xA1, 0x81,  # (zero page,X)
+    0xB1, 0x91,  # (zero page),Y
+    0x03, 0x13, 0x1B,  # SLO (zero page,X), (zero page),Y and absolute,Y: 8 and 7 cycles
+    0x04, 0x1C,  # unofficial NOPs: zero page, absolute,X
+    0x4C, 0x6C, 0x20, 0x60, 0x40, 0x00,  # JMP, JMP (indirect), JSR, RTS, RTI, BRK
+    0x48, 0x08, 0x68, 0x28,  # PHA, PHP, PLA, PLP
+    0x58, 0x78,  # CLI, SEI
+    0x10, 0x30, 0x50, 0x70, 0x90, 0xB0, 0xD0, 0xF0,  # every branch
+    0x02,  # JAM
+]  # fmt: skip
+
+
+def is_branch(opcode: int) -> bool:
+    return opcode & 0x1F == 0x10
+
+
+def instruction_length(opcode: int) -> int:
+    """How many bytes an instruction takes, opcode included, from its
+    addressing mode (the low 5 bits of the opcode, mostly). BRK counts as 1,
+    though it skips the byte after it, and so does a JAM."""
+    column = opcode & 0x1F
+    if opcode == 0x20 or column in (0x0C, 0x0D, 0x0E, 0x0F, 0x19, 0x1B, 0x1C, 0x1D, 0x1E, 0x1F):
+        return 3
+    if opcode in (0x00, 0x40, 0x60) or column in (0x08, 0x0A, 0x12, 0x18, 0x1A):
+        return 1
+    if column == 0x02 and opcode not in (0x82, 0xA2, 0xC2, 0xE2):
+        return 1
+    return 2
 
 
 class NetlistComparison:
@@ -402,8 +530,16 @@ class NetlistComparison:
         self._lines = {name: _handle(dut, path) for name, (path, _) in CONTROL_LINES.items()}
         self._buses = {name: _handle(dut, path) for name, (_, path) in BUSES.items()}
         self._registers = {name: _handle(dut, path) for name, (_, path) in REGISTERS.items()}
+        self._pins = {name: _handle(dut, port) for name, port in PINS.items()}
+        #: The samples of the cycle running now, one per phase
         self._phases: list[dict[str, int | None]] = []
-        cpu.on_phase_end = self._sample
+        #: Whether to sample the internal signals in the cycle running now
+        self._sampling = False
+        #: The stimulus of the run in progress, and the half-cycle that just
+        #: ended (None outside `run_cpu`)
+        self._stimulus: Sequence[PinChange] = ()
+        self._half_cycle: int | None = None
+        cpu.on_phase_end = self._phase_end
 
     @classmethod
     async def start(cls, dut: "DUT") -> "NetlistComparison":
@@ -411,7 +547,19 @@ class NetlistComparison:
         await cpu.start()
         return cls(cpu)
 
-    def _sample(self, phase: int):
+    def _phase_end(self, phase: int):
+        self._phases.append(self._sample(phase) if self._sampling else {})
+        if self._half_cycle is not None:
+            self._half_cycle += 1
+            self._drive(self._half_cycle + 1)
+
+    def _drive(self, half_cycle: int):
+        """Make the changes that take effect from the start of `half_cycle`."""
+        for change in self._stimulus:
+            if change.half_cycle == half_cycle:
+                self._pins[change.pin].value = change.level
+
+    def _sample(self, phase: int) -> dict[str, int | None]:
         sample = {name: _read(handle) for name, handle in self._lines.items()}
         if phase == 1:
             sample |= {name: _read(handle) for name, handle in self._buses.items()}
@@ -419,32 +567,56 @@ class NetlistComparison:
             sample |= {name: _read(handle) for name, handle in self._registers.items()}
             if sample["P"] is not None:
                 sample["P"] &= P_MASK
-        self._phases.append(sample)
+        return sample
 
-    async def run_cpu(self, memory: bytes, cycles: int) -> list[CycleSample]:
+    async def run_cpu(
+        self, memory: bytes, cycles: int, stimulus: Sequence[PinChange] = (), sample_from: int = 0
+    ) -> list[CycleSample]:
         """Reset the CPU into `memory` and run it for `cycles` cycles, from the
-        first opcode fetch."""
+        first opcode fetch, while `stimulus` drives its input pins. Its
+        internal signals are sampled from cycle `sample_from` on; before that,
+        each `CycleSample` only has the bus cycle."""
         cpu = self.cpu
+        # The last run's stimulus can have left a pin asserted
+        cpu.release_pins()
         cpu.memory = bytearray(memory)
         await cpu.reset()
         # Depending on what it was doing, the CPU can write to memory in the
         # cycles after /RES goes low. The netlist starts from power-on, so
         # restore the image to start both from the same memory.
         cpu.memory = bytearray(memory)
+        self._stimulus = stimulus
+        self._half_cycle = -1
+        for change in stimulus:
+            if change.half_cycle <= 0:
+                self._pins[change.pin].value = change.level
         samples = []
-        for _ in range(cycles):
-            self._phases.clear()
-            bus = await cpu.cycle()
-            phi1, phi2 = self._phases
-            samples.append(CycleSample(bus, phi1, phi2))
+        try:
+            for cycle in range(cycles):
+                self._sampling = cycle >= sample_from
+                self._phases.clear()
+                bus = await cpu.cycle()
+                phi1, phi2 = self._phases
+                samples.append(CycleSample(bus, phi1, phi2))
+        finally:
+            self._sampling = False
+            self._half_cycle = None
+            self._stimulus = ()
         return samples
 
-    async def compare(self, memory: bytes, netlist: list[CycleSample], until: int, setup: str) -> str | None:
-        """Run `memory` on the CPU and compare it with the netlist's run of the
-        same image, over cycles [0, until). Returns a report of the first
-        divergence, or None."""
+    async def compare(
+        self,
+        memory: bytes,
+        netlist: list[CycleSample],
+        until: int,
+        setup: str,
+        stimulus: Sequence[PinChange] = (),
+    ) -> str | None:
+        """Run `memory` on the CPU, with the same stimulus as the netlist's
+        run of it, and compare the two over cycles [0, until). Returns a report
+        of the first divergence, or None."""
         code = _code_fetch(memory, netlist)
-        cpu = await self.run_cpu(memory, until)
+        cpu = await self.run_cpu(memory, until, stimulus, sample_from=code)
         divergence = first_divergence(cpu, netlist, code, until)
         if divergence is None:
             return None
@@ -494,6 +666,35 @@ class NetlistComparison:
                 until = i + 1
                 break
         return await self.compare(memory, netlist, until, f"program {seed}, {setup}")
+
+    async def check_stimulus(
+        self, opcode: int, seed: int, p: int, changes: Sequence[PinChange], cycles: int
+    ) -> str | None:
+        """Run one opcode, with random A, X, Y and operands and the given P,
+        while `changes` drive the input pins, and compare it with the netlist
+        for `cycles` cycles from the opcode's fetch. Each change's half-cycle
+        counts from the start of that fetch, rather than from the start of
+        the run. Returns a report of the first divergence, or None.
+
+        Memory is full of NOPs (see `nop_image`), so after the opcode and its
+        operands the CPU only runs NOPs, interrupt handlers included.
+        """
+        rng = random.Random(opcode << 16 | seed)
+        operands = [rng.randrange(0x100) for _ in range(instruction_length(opcode) - 1)]
+        memory, setup = nop_image(rng, p, [opcode, *operands])
+        fetch = 2 * PROLOGUE_CYCLES
+        stimulus = [PinChange(c.half_cycle + fetch, c.pin, c.level) for c in changes]
+        netlist = run_netlist(memory, PROLOGUE_CYCLES + cycles, stimulus=stimulus)
+        if _code_fetch(memory, netlist) != PROLOGUE_CYCLES:
+            raise NetlistError(f"The prologue didn't take {PROLOGUE_CYCLES} cycles on the netlist")
+        events = ", ".join(f"{c.pin}={c.level} at {c.half_cycle:+d}" for c in changes)
+        return await self.compare(
+            memory,
+            netlist,
+            len(netlist),
+            f"seed {seed}, {setup}, operands [{' '.join(f'{b:02X}' for b in operands)}], {events}",
+            stimulus,
+        )
 
 
 def _code_fetch(memory: bytes, netlist: list[CycleSample]) -> int:
