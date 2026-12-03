@@ -8,10 +8,12 @@ Every test in this module runs in the same simulation, so each one starts with
 the CPU wherever the last test left it, and relies on reset to recover.
 """
 
+import os
 from typing import TYPE_CHECKING
 
 import cocotb
 
+from cores.mos_6502 import netlist
 from cores.mos_6502.harness import (
     IRQ_VECTOR,
     NMI_VECTOR,
@@ -1119,6 +1121,81 @@ async def test_unofficial_nops(dut: "DUT"):
     writes = [c for c in cpu.trace if not c.read and c.address >> 8 != 0x01]
     assert all(RESULTS <= c.address < RESULTS + 4 for c in writes), \
         f"Unexpected writes: {[str(c) for c in writes]}"
+
+
+# endregion
+
+
+# region Netlist conformance
+#
+# These compare the CPU with the transistor-level netlist of a real 6502, as
+# rustic6502 simulates it (see netlist.py): the pins every cycle, the control
+# lines every phase, the internal buses every Phi1, and the registers once each
+# instruction retires. They're skipped when rustic6502 isn't on the PATH.
+
+#: How many random setups each opcode runs with. Set NETLIST_SEEDS to run more.
+NETLIST_SEEDS = int(os.getenv("NETLIST_SEEDS", "8"))
+#: How many random programs to run. Set NETLIST_PROGRAMS to run more.
+NETLIST_PROGRAMS = int(os.getenv("NETLIST_PROGRAMS", "32"))
+NO_NETLIST = not netlist.available()
+NO_NETLIST_REASON = "rustic6502 isn't on the PATH"
+
+
+def assert_no_divergence(failures: list[str], runs: int):
+    """Fail with the first run's report, if any run diverged. (Raised directly,
+    since an assert statement would print every report again.)"""
+    if failures:
+        raise AssertionError(f"{len(failures)} of {runs} runs diverge from the netlist. The first:\n{failures[0]}")
+
+
+@cocotb.skipif(NO_NETLIST, reason=NO_NETLIST_REASON)
+@cocotb.test()
+@cocotb.parametrize(
+    opcode=[cocotb.Param(opcode, netlist.opcode_name(opcode)) for opcode in netlist.COMPARED_OPCODES]
+)
+async def test_netlist_opcode(dut: "DUT", opcode: int):
+    """Each opcode matches the netlist with random registers, flags, operands
+    and memory, through the cycle after the next opcode fetch. D stays clear;
+    `test_netlist_decimal_mode` sets it."""
+    comparison = await netlist.NetlistComparison.start(dut)
+    failures = []
+    for seed in range(NETLIST_SEEDS):
+        failure = await comparison.check_opcode(opcode, seed)
+        if failure is not None:
+            failures.append(failure)
+    assert_no_divergence(failures, NETLIST_SEEDS)
+
+
+@cocotb.skipif(NO_NETLIST, reason=NO_NETLIST_REASON)
+@cocotb.xfail(reason="The decimal adjust adders aren't implemented yet")
+@cocotb.test()
+async def test_netlist_decimal_mode(dut: "DUT"):
+    """ADC, SBC, and the unofficial opcodes that use the adder (RRA, ISB, ARR
+    and SBC $EB) match the netlist with D set. Remove the xfail once the
+    decimal adjust adders are in."""
+    comparison = await netlist.NetlistComparison.start(dut)
+    failures = []
+    for opcode in netlist.DECIMAL_OPCODES:
+        for seed in range(NETLIST_SEEDS):
+            failure = await comparison.check_opcode(opcode, seed, decimal=True)
+            if failure is not None:
+                failures.append(failure)
+    assert_no_divergence(failures, len(netlist.DECIMAL_OPCODES) * NETLIST_SEEDS)
+
+
+@cocotb.skipif(NO_NETLIST, reason=NO_NETLIST_REASON)
+@cocotb.test()
+async def test_netlist_programs(dut: "DUT"):
+    """Random programs match the netlist for 64 cycles, which covers what one
+    opcode at a time can't: state one instruction leaves for the ones after
+    it."""
+    comparison = await netlist.NetlistComparison.start(dut)
+    failures = []
+    for seed in range(NETLIST_PROGRAMS):
+        failure = await comparison.check_program(seed, cycles=64)
+        if failure is not None:
+            failures.append(failure)
+    assert_no_divergence(failures, NETLIST_PROGRAMS)
 
 
 # endregion

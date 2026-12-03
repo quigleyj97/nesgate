@@ -75,6 +75,10 @@ class Mos6502Harness:
         #: A cycle that `run_until` ran but held back, which the next `cycle()`
         #: call returns instead of running a new one
         self._pending: BusCycle | None = None
+        #: Called at the end of each phase, just before it falls, with the
+        #: phase (1 or 2), so a test can read the CPU's internal signals once
+        #: they've settled
+        self.on_phase_end: Callable[[int], None] | None = None
 
     # region Memory
 
@@ -126,6 +130,8 @@ class Mos6502Harness:
         dut = self.dut
         dut.phi1.value = 1
         await ClockCycles(dut.metaclock, METACLOCKS_PER_PHASE, rising=False)
+        if self.on_phase_end is not None:
+            self.on_phase_end(1)
         dut.phi1.value = 0
 
         address = self._resolve(dut.address.value, "address")
@@ -137,6 +143,8 @@ class Mos6502Harness:
         # Phi2, sampling the data pins just before it ends
         dut.phi2.value = 1
         await ClockCycles(self.dut.metaclock, METACLOCKS_PER_PHASE, rising=False)
+        if self.on_phase_end is not None:
+            self.on_phase_end(2)
         if is_read:
             data = self.memory[address]
         else:
