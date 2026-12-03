@@ -9,6 +9,7 @@ ENTITIES=(
     bit_counter
     tmds_encoder
     tmds_serializer
+    video_timing
     dvi_controller
 )
 

@@ -3,7 +3,7 @@ the testbenches.
 
 Characters are integers with `q_out[0]` in bit 0, the first bit sent on the
 wire. `encode` follows the spec's encoding flowchart step for step, and
-`decode` its decoder.
+`decode` its decoder. `deserialize` takes the serializer's output apart.
 """
 
 #: The four control characters, by `(C1 << 1) | C0`
@@ -59,3 +59,37 @@ def decode(character: int) -> tuple[str, int]:
         bit = ((low >> i) ^ (low >> (i - 1))) & 1
         data |= (bit if character >> 8 & 1 else bit ^ 1) << i
     return "video", data
+
+
+#: What the serializer's clock lane sends in each character, bit 0 first: high
+#: for the first half of the character
+CLOCK_CHARACTER = 0b0000011111
+
+#: The serializer's lanes: TMDS channels 0-2, then the clock
+LANES = 4
+
+
+def lane_character(samples: list[int], lane: int) -> int:
+    """Put one lane's character back together from five shift clocks of the
+    serializer's `lane_bits`. Each sample holds two bits per lane, lane `n`'s
+    first bit in bit `2n` and its second in bit `2n + 1`."""
+    return sum((sample >> 2 * lane & 0b11) << 2 * index for index, sample in enumerate(samples))
+
+
+def deserialize(samples: list[int]) -> tuple[int, list[list[int]]]:
+    """Split `lane_bits`, sampled once per shift clock, into characters.
+
+    The first character starts where the clock lane (lane 3) first sends
+    `CLOCK_CHARACTER`. Return the index of that sample, and each lane's
+    characters from there on."""
+    start = next(
+        (index for index in range(len(samples) - 4)
+         if lane_character(samples[index:index + 5], 3) == CLOCK_CHARACTER),
+        None,
+    )
+    assert start is not None, "The clock lane never sent a clock character"
+    lanes: list[list[int]] = [[] for _ in range(LANES)]
+    for index in range(start, len(samples) - 4, 5):
+        for lane in range(LANES):
+            lanes[lane].append(lane_character(samples[index:index + 5], lane))
+    return start, lanes

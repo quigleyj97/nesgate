@@ -1,8 +1,10 @@
 """Tests for the TMDS serializer (`tmds_serializer`).
 
-It sends each 10-bit character bit 0 first, one bit per bit clock, on a
-differential pair. Characters start on the 1st, 11th, 21st, ... rising edge
-of the bit clock, which is when the serializer latches its input.
+Characters change on each pixel clock edge, as the encoders' registers do,
+and the serializer shifts them out two bits per shift clock, five shift
+clocks per character. The tests deserialize `lane_bits` (`tmds.deserialize`)
+and check that each channel's characters come out whole and in order, and
+that the clock lane sends `0000011111` in step with them.
 """
 
 import random
@@ -10,32 +12,86 @@ from typing import TYPE_CHECKING
 
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import FallingEdge, RisingEdge
+from cocotb.triggers import FallingEdge, RisingEdge, Timer
+
+from cores.video.tmds import CLOCK_CHARACTER, deserialize
 
 if TYPE_CHECKING:
     from tmds_serializer import TmdsSerializer as DUT
 
+SHIFT_PERIOD = 2
+PIXEL_PERIOD = 5 * SHIFT_PERIOD
+
+
+async def serialize(dut: "DUT", characters: list[list[int]], pixel_delay: int) -> list[int]:
+    """Offer each pixel's three characters (channels 0-2) on a pixel clock
+    edge, and return `lane_bits` after every shift clock edge.
+
+    Counting from when the pixel clock starts, the shift clock rises at 1,
+    3, 5, ... ns and the pixel clock at `pixel_delay` + 5, 15, 25, ... ns, so
+    with no delay its edges line up with every fifth shift clock edge, the
+    way a PLL makes them. Shift clock edge 2 + 5k then lines up with pixel
+    clock edge k, which latches `characters[k]`."""
+    # Run the shift clock alone first, to shift out whatever an earlier test
+    # left in the serializer
+    cocotb.start_soon(Clock(dut.shift_clock, SHIFT_PERIOD, unit="ns").start(start_high=False))
+    for _ in range(15):
+        await FallingEdge(dut.shift_clock)
+
+    async def pixel_clock():
+        if pixel_delay:
+            await Timer(pixel_delay, unit="ns")
+        await Clock(dut.pixel_clock, PIXEL_PERIOD, unit="ns").start(start_high=False)
+
+    cocotb.start_soon(pixel_clock())
+
+    async def offer():
+        for channels in characters:
+            await RisingEdge(dut.pixel_clock)
+            dut.characters.value = channels[0] | channels[1] << 10 | channels[2] << 20
+
+    cocotb.start_soon(offer())
+    samples = []
+    for _ in range(5 * (len(characters) + 2)):
+        await RisingEdge(dut.shift_clock)
+        await FallingEdge(dut.shift_clock)
+        samples.append(int(dut.lane_bits.value))
+    return samples
+
+
+def random_characters(seed: int) -> list[list[int]]:
+    rng = random.Random(seed)
+    return [[rng.randrange(1 << 10) for _ in range(3)] for _ in range(64)]
+
+
+def check_lanes(lanes: list[list[int]], characters: list[list[int]]):
+    """Each channel sent the characters in order, and the clock lane sent
+    `CLOCK_CHARACTER` alongside each one."""
+    sent = len(characters)
+    assert len(lanes[3]) >= sent
+    for index, clock in enumerate(lanes[3][:sent]):
+        assert clock == CLOCK_CHARACTER, f"Clock lane sent {clock:#012b} in character {index}"
+    for channel in range(3):
+        expected = [pixel[channel] for pixel in characters]
+        assert lanes[channel][:sent] == expected, f"Channel {channel}"
+
 
 @cocotb.test()
-async def verify_serial_stream(dut: "DUT"):
-    """Random characters come out whole and in order, even though the input
-    changes to the next one right after each is latched."""
-    rng = random.Random(0)
-    words = [rng.randrange(1 << 10) for _ in range(64)]
-    cocotb.start_soon(Clock(dut.bit_clock, 2, unit="ns").start(start_high=False))
-    dut.tmds_word.value = words[0]
+async def verify_aligned_clocks(dut: "DUT"):
+    """With the clocks' edges lined up, each pixel's characters go out from
+    the third shift clock edge after the pixel clock edge that latched
+    them: `characters[k]` from shift clock edge 2 + 5k + 3."""
+    characters = random_characters(0)
+    start, lanes = deserialize(await serialize(dut, characters, pixel_delay=0))
+    assert start == 5
+    check_lanes(lanes, characters)
 
-    bits = []
-    for edge in range(1, 10 * len(words) + 1):
-        await RisingEdge(dut.bit_clock)
-        await FallingEdge(dut.bit_clock)
-        pair = int(dut.differential_output.value)
-        positive, negative = pair & 1, pair >> 1
-        assert positive != negative, f"Pair isn't differential after edge {edge}"
-        bits.append(positive)
-        # Edge 10j + 1 latched word j: offer the next one straight away
-        if edge % 10 == 1 and edge // 10 + 1 < len(words):
-            dut.tmds_word.value = words[edge // 10 + 1]
 
-    sent = [sum(bit << i for i, bit in enumerate(bits[start:start + 10])) for start in range(0, len(bits), 10)]
-    assert sent == words
+@cocotb.test()
+async def verify_offset_clocks(dut: "DUT"):
+    """The serializer finds the character boundaries whatever the phase
+    between the clocks: here the pixel clock rises halfway between two
+    shift clock edges."""
+    characters = random_characters(1)
+    _, lanes = deserialize(await serialize(dut, characters, pixel_delay=SHIFT_PERIOD // 2))
+    check_lanes(lanes, characters)
