@@ -39,14 +39,19 @@ several at once.
   - `SUMS` gives the low 8 bits of A + B + carry in.
   - `SRS` gives (A AND B) shifted right by one, with 0 shifted into bit 7.
   - With no operation enabled, the result is 0.
-- **Several operations at once:** if more than one is enabled, the first one
-  in the order `ORS`, `EORS`, `ANDS`, `SUMS`, `SRS` wins.
+- **Several operations at once:** if more than one is enabled, the result is
+  the OR of their results. On the real chip, every operation's output joins
+  one node per bit through a pass MOSFET, and that node holds the inverted
+  result, so an operation with a 1 in a bit pulls it low. ALR relies on this:
+  it enables `EORS` and `SRS` with A and B both holding A AND the operand, so
+  `EORS` gives 0 and the result is the shift.
 - **`DAA`** has no effect on any output.
 
 Cover checks confirm that each of these cases actually comes up, so none of
 the properties is passing trivially: every operation, a carry, a positive
 and a negative overflow, a shift where the AND mask changes the result,
-several operations enabled at once, and sums with `DAA` both set and clear.
+ALR's `EORS` and `SRS` giving the shift, two other operations ORed together,
+and sums with `DAA` both set and clear.
 
 ### a_input_register
 
@@ -117,9 +122,6 @@ B load new operands.
   mode.
 - That `HC` matches the real chip. The proof only confirms the current
   placeholder of a constant 0.
-- What the real chip does when several operations are enabled at once. The
-  priority order is this implementation's choice; on the real chip the
-  outputs may simply be wired together (see @ref MOS6502_ALU_HC).
 - Rotates. The ALU only shifts in a 0; the random logic supplies the carry
   for `ROR`.
 - Inputs other than 0 and 1 (`'X'`, `'U'`, `'Z'`). The proof runs on the
@@ -184,8 +186,7 @@ ALU that's nominally used to correct the ALU output for BCD, and this signal
 is routed there, so I imagine it might come from an individual half-adder-
 maybe one for the MSB?
 
-On block diagrams, I see the outputs all broken out by operation only to be
-immediately joined together before being fed into the internal ALU register-
-My guess is that the lines are simply wired together and that trying to enable
-multiple operations at once will cause bus collisions, but I'm not sure about
-that.
+The outputs of the operations are joined together before the adder hold
+register: each one connects to a shared node per bit (`#aluresult0`-`7` in
+the Visual6502 netlist) through a pass MOSFET, so several operations at once
+give the OR of their results (see @ref mos_6502_alu above).

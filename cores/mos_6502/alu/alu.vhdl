@@ -75,21 +75,36 @@ architecture rtl of mos_6502_alu is
     begin
         return '0' & value(7 downto 1);
     end function;
+
+    --! What an operation puts on the result: its value while enabled, and 0
+    --! while not
+    function when_enabled(enable: std_ulogic; value: std_ulogic_vector(7 downto 0)) return std_ulogic_vector is
+    begin
+        if enable = '1' then
+            return value;
+        end if;
+        return (7 downto 0 => '0');
+    end function;
 begin
     a_register_extended <= std_ulogic_vector('0' & a & '1');
     b_register_extended <= std_ulogic_vector('0' & b & '1') when carry_in_IADDC = '1'
         else std_ulogic_vector('0' & b & '0');
     sum_register <= std_ulogic_vector(unsigned(a_register_extended) + unsigned(b_register_extended));
 
-    result <= a or b when enable_or_ORS = '1' else
-              a xor b when enable_xor_EORS = '1' else
-              a and b when enable_and_ANDS = '1' else
-              std_ulogic_vector(sum_register(8 downto 1)) when enable_sum_SUMS = '1' else
-              -- The shifter reuses the AND gates, so it shifts A AND B. For a
-              -- shift of one operand, the other input is all ones (an
-              -- undriven, precharged bus)
-              shift_right(a and b) when enable_right_shift_SRS = '1' else
-              (others => '0');
+    -- On the real chip, each operation's output joins one node per bit through
+    -- a pass MOSFET, and the node holds the inverted result: an enabled
+    -- operation with a 1 in a bit pulls that bit's node low. So with several
+    -- operations enabled, the result is the OR of their results. ALR relies
+    -- on this: it enables EORS and SRS with A and B equal, so EORS gives 0 and
+    -- the result is the shift.
+    result <= when_enabled(enable_or_ORS, a or b)
+        or when_enabled(enable_xor_EORS, a xor b)
+        or when_enabled(enable_and_ANDS, a and b)
+        or when_enabled(enable_sum_SUMS, std_ulogic_vector(sum_register(8 downto 1)))
+        -- The shifter reuses the AND gates, so it shifts A AND B. For a shift
+        -- of one operand, the other input is all ones (an undriven,
+        -- precharged bus)
+        or when_enabled(enable_right_shift_SRS, shift_right(a and b));
     
     carry_out_ACR <= sum_register(9);
     overflow_AVR <= (a(7) xor sum_register(8)) and (b(7) xor sum_register(8));

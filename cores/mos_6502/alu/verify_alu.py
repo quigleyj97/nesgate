@@ -131,3 +131,33 @@ async def verify_alu_shifts_a_and_b(dut: "DUT"):
         dut.b.value = b
         await Timer(1, unit="fs")
         assert dut.result.value == expected, f"{a:#04x} AND {b:#04x} >> 1 should be {expected:#04x}"
+
+
+@cocotb.test
+async def verify_alu_ors_several_operations(dut: "DUT"):
+    """With several operations enabled, the result is the OR of theirs: the
+    real chip joins every operation's output on one node per bit. ALR enables
+    EORS and SRS with A and B equal, so its result is the shift."""
+    dut.enable_sum_SUMS.value = False
+    dut.enable_and_ANDS.value = False
+    dut.enable_or_ORS.value = False
+    dut.enable_xor_EORS.value = True
+    dut.enable_right_shift_SRS.value = True
+    dut.carry_in_IADDC.value = False
+
+    dut.a.value = 0x68
+    dut.b.value = 0x68
+    await Timer(1, unit='fs')
+    assert dut.result.value == 0x34, "ALR should give the shift of A AND B"
+
+    dut.a.value = 0xF0
+    dut.b.value = 0x3C
+    await Timer(1, unit='fs')
+    # XOR 0xCC, shift of the AND 0x18
+    assert dut.result.value == 0xDC, "The result should be the OR of XOR and the shift"
+
+    dut.enable_right_shift_SRS.value = False
+    dut.enable_and_ANDS.value = True
+    await Timer(1, unit='fs')
+    # XOR 0xCC, AND 0x30
+    assert dut.result.value == 0xFC, "The result should be the OR of XOR and AND"
