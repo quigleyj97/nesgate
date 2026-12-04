@@ -17,7 +17,9 @@ The DB bus (which I suppose expands to 'data bus') is connected to the data
 output register, which eventually latches out to the Data pins on the CPU on
 phi2 if `R/NOT W` is not asserted. It is connected to the accumulator, the CPU
 status register, the B input register, the input data latch, and both of the
-program counter registers. Pass MOSFETs allow it to bridge to the SB bus.
+program counter registers. Pass MOSFETs allow it to bridge to the SB bus, and
+to the ADH and ADL buses through the input data latch's node (`DL/DB`,
+`DL/ADH`, `DL/ADL`).
 
 ## The SB bus {#MOS_6502_SB}
 
@@ -36,8 +38,10 @@ This in turn is latched out to the high byte of the Address pins.
 The ADL bus, like the ADH bus, is connected to the input data latch and to the
 program counter registers and address register, except this time for the low
 byte. Uniquely, it also feeds into the B input register and can accept output
-from the adder hold register or the stack pointer. There are no gating MOSFETs
-that connect this bus to any other bus.
+from the adder hold register or the stack pointer. No pass MOSFET connects it
+straight to another bus, but the input data latch drives a single node, which
+`DL/DB`, `DL/ADH` and `DL/ADL` join to DB, ADH and ADL. So with `DL/ADL` and
+`DL/DB` or `DL/ADH` on together, ADL is joined to DB or ADH through it.
 
 
 [1]: https://www.nesdev.org/wiki/Visual6502wiki/6502_datapath_control_timing_fix

@@ -353,6 +353,7 @@ architecture rtl of mos_6502 is
             load_SB_S: in std_ulogic;
             output_enable_S_SB: in std_ulogic;
             output_enable_S_ADL: in std_ulogic;
+            refresh_S_S: in std_ulogic;
             load_ADH_ABH: in std_ulogic;
             load_ADL_ABL: in std_ulogic;
             load_PCL_PCL: in std_ulogic;
@@ -464,6 +465,7 @@ architecture rtl of mos_6502 is
     signal output_enable_S_SB: std_ulogic;
     signal output_enable_S_ADL: std_ulogic;
     signal load_SB_S: std_ulogic;
+    signal refresh_S_S: std_ulogic;
     -- #endregion
 
     -- #region ALU control
@@ -699,8 +701,7 @@ begin
             output_enable_S_SB => output_enable_S_SB,
             output_enable_S_ADL => output_enable_S_ADL,
             load_SB_S => load_SB_S,
-            -- The stack pointer holds its value without a refresh
-            refresh_S_S => open,
+            refresh_S_S => refresh_S_S,
             load_NDB_ADD => load_NDB_ADD,
             load_DB_ADD => load_DB_ADD,
             load_ADL_ADD => load_ADL_ADD,
@@ -821,6 +822,7 @@ begin
             load_SB_S => load_SB_S,
             output_enable_S_SB => output_enable_S_SB,
             output_enable_S_ADL => output_enable_S_ADL,
+            refresh_S_S => refresh_S_S,
             load_ADH_ABH => load_ADH_ABH,
             load_ADL_ABL => load_ADL_ABL,
             load_PCL_PCL => load_PCL_PCL,

@@ -442,6 +442,23 @@ async def test_jsr_pushes_pc(dut: "DUT"):
 
 
 @cocotb.test()
+async def test_stack_write_back(dut: "DUT"):
+    """After the last push of PHA, PHP, JSR and BRK, ADD puts the decremented
+    S on SB, and SB/S writes it back to S. Meanwhile the ALU's A input takes
+    0 (0/ADD), not SB: on the real chip, STKOP is one of 0/ADD's sources."""
+    await start(dut)
+    for opcode, cycles in ((0x48, {"T0"}), (0x08, {"T0"}), (0x20, {"T0"}), (0x00, {"T5"})):
+        _, after = await cycle(dut, opcode, cycles)
+        check(
+            after,
+            {"load_SB_S", "output_enable_ADD_SB_0_6", "output_enable_ADD_SB_7", "load_0_ADD"},
+            {"load_SB_ADD"},
+            f"{opcode:#04x} {sorted(cycles)}",
+        )
+        await cycle(dut, t1=1)
+
+
+@cocotb.test()
 async def test_alu_operations(dut: "DUT"):
     """The ALU operation follows the instruction at T0, a cycle later."""
     await start(dut)

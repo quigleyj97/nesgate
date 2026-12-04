@@ -9,10 +9,13 @@ if TYPE_CHECKING:
 
 #: All ones: nothing pulls any bit low
 UNDRIVEN = 0xFF
-DRIVERS = ["drive_SB", "drive_DB", "drive_ADH", "drive_ADL"]
+DRIVERS = ["drive_SB", "drive_DB", "drive_ADH", "drive_ADL", "drive_DL"]
 CONTROLS = [
     "connect_SB_DB",
     "connect_SB_ADH",
+    "connect_DL_DB",
+    "connect_DL_ADH",
+    "connect_DL_ADL",
     "clear_0_ADL0",
     "clear_0_ADL1",
     "clear_0_ADL2",
@@ -111,6 +114,75 @@ async def test_sb_adh_and_chain(dut: "DUT"):
     dut.drive_DB.value = 0x96
     await Timer(1, unit="ns")
     assert buses(dut)[:3] == (0x96, 0x96, 0x96)
+
+
+@cocotb.test()
+async def test_data_input_latch_alone(dut: "DUT"):
+    """DL/DB, DL/ADH and DL/ADL each carry the data input latch's value to
+    their bus alone, and the latch reaches no bus while they're off."""
+    await reset(dut)
+    dut.drive_DL.value = 0x5A
+    await Timer(1, unit="ns")
+    assert buses(dut) == (0xFF, 0xFF, 0xFF, 0xFF)
+    for connect, bus in [
+        (dut.connect_DL_DB, dut.bus_DB),
+        (dut.connect_DL_ADH, dut.bus_ADH),
+        (dut.connect_DL_ADL, dut.bus_ADL),
+    ]:
+        connect.value = 1
+        await Timer(1, unit="ns")
+        assert int(bus.value) == 0x5A
+        assert sum(value == 0x5A for value in buses(dut)) == 1, "Only one bus should see the latch"
+        connect.value = 0
+
+
+@cocotb.test()
+async def test_data_input_latch_joins_buses(dut: "DUT"):
+    """The latch drives one node, which DL/DB, DL/ADH and DL/ADL join to the
+    buses, so two of them on join those buses into one node. During a reset
+    hold, PCL on DB pulls ADH low this way."""
+    await reset(dut)
+    dut.drive_DL.value = 0xC7
+    dut.drive_DB.value = 0x0C
+    dut.connect_DL_DB.value = 1
+    dut.connect_DL_ADH.value = 1
+    await Timer(1, unit="ns")
+    assert (int(dut.bus_DB.value), int(dut.bus_ADH.value)) == (0x04, 0x04)
+    assert int(dut.bus_SB.value) == 0xFF, "SB isn't joined"
+
+    # ADL joins the same node, and ADL's own drivers pull the others low
+    dut.connect_DL_ADL.value = 1
+    dut.drive_ADL.value = 0xFE
+    await Timer(1, unit="ns")
+    assert buses(dut)[1:] == (0x04, 0x04, 0x04)
+
+
+@cocotb.test()
+async def test_data_input_latch_joins_sb(dut: "DUT"):
+    """SB's node and the latch's node are one when they share DB or ADH, so
+    the latch reaches SB, and SB reaches ADL."""
+    await reset(dut)
+    dut.drive_DL.value = 0xF0
+    dut.drive_SB.value = 0x3C
+    dut.connect_SB_DB.value = 1
+    dut.connect_DL_DB.value = 1
+    dut.connect_DL_ADL.value = 1
+    await Timer(1, unit="ns")
+    assert buses(dut) == (0x30, 0x30, 0xFF, 0x30)
+
+    # Through ADH instead
+    dut.connect_SB_DB.value = 0
+    dut.connect_DL_DB.value = 0
+    dut.connect_SB_ADH.value = 1
+    dut.connect_DL_ADH.value = 1
+    await Timer(1, unit="ns")
+    assert buses(dut) == (0x30, 0xFF, 0x30, 0x30)
+
+    # SB on DB and the latch on ADH share no bus, so they stay apart
+    dut.connect_SB_ADH.value = 0
+    dut.connect_SB_DB.value = 1
+    await Timer(1, unit="ns")
+    assert buses(dut) == (0x3C, 0x3C, 0xF0, 0xF0)
 
 
 @cocotb.test()

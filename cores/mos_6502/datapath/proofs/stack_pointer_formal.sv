@@ -4,9 +4,11 @@ module stack_pointer_formal (
     input metaclock,
     input phi2,
     input sb_s,
+    input s_s,
     input s_sb,
     input s_adl,
-    input [7:0] sb_in
+    input [7:0] sb_in,
+    input [7:0] adl_in
 );
     wire [7:0] sb_out;
     wire [7:0] adl_out;
@@ -16,19 +18,25 @@ module stack_pointer_formal (
         .signal_S_SB(s_sb),
         .signal_S_ADL(s_adl),
         .signal_SB_S(sb_s),
+        .signal_S_S(s_s),
         .bus_SB_in(sb_in),
         .bus_SB_out(sb_out),
-        .bus_ADL(adl_out),
+        .bus_ADL_in(adl_in),
+        .bus_ADL_out(adl_out),
         .metaclock(metaclock)
     );
 
     // A model of the two stages, both powering up as 0. On each metaclock
-    // edge, the input latch takes SB while SB/S is high, and the output latch
-    // takes the input latch's old value while Phi2 is high.
+    // edge, the input latch takes SB while SB/S is high. Otherwise, while S/S
+    // is high, it takes the output latch's node: the output latch, wired-ANDed
+    // with SB while S/SB joins them and with ADL while S/ADL does. The output
+    // latch takes the input latch's old value while Phi2 is high.
     reg [7:0] f_input = 8'b0;
     reg [7:0] f_output = 8'b0;
+    wire [7:0] f_node = f_output & (s_sb ? sb_in : 8'hff) & (s_adl ? adl_in : 8'hff);
     always @(posedge metaclock) begin
         if (sb_s) f_input <= sb_in;
+        else if (s_s) f_input <= f_node;
         if (phi2) f_output <= f_input;
     end
 
@@ -50,6 +58,13 @@ module stack_pointer_formal (
             reach_old_while_loading: cover ($past(sb_s) && !$past(phi2) && s_adl
                 && adl_out != 8'hff && adl_out != f_input);
             reach_sb_only: cover (s_sb && !s_adl && sb_out != 8'hff);
+            // The refresh keeps S's value while S drives no bus
+            reach_refresh: cover ($past(s_s) && !$past(s_sb) && !$past(s_adl)
+                && $past(phi2) && s_adl && adl_out != 8'b0 && adl_out != 8'hff);
+            // LAS: the refresh takes S AND the rest of SB back into S
+            reach_refresh_through_sb: cover ($past(s_s) && $past(s_sb)
+                && $past(sb_in) != 8'hff && f_input != $past(f_output)
+                && f_input != 8'b0);
         end
     end
 endmodule

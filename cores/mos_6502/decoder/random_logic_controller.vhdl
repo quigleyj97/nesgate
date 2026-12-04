@@ -634,7 +634,9 @@ begin
     NOADL <= not (X(84) or X(85) or X(86) or X(87) or X(88) or X(89) or X(26));
     INC_SB <= X(39) or X(40) or X(41) or X(42) or X(43)
         or (X(44) and rmw_cycle_T6);
-    ZERO_ADD <= X(30) or X(31) or X(45) or X(48) or INC_SB or X(47)
+    -- STKOP: in the cycle after a push or pull, while ADD writes the new S
+    -- back over SB, A takes 0 rather than SB
+    ZERO_ADD <= X(30) or X(31) or X(45) or X(48) or INC_SB or X(47) or STKOP
         or brk_cycle_6_end_BRK6E or not ready;
     NDB_ADD <= (BRX or X(56) or SBC0) and ready;
     ADL_ADD <= (X(33) and not X(34)) or X(35) or X(36) or X(37) or X(38)

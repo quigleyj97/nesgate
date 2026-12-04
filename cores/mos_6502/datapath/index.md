@@ -28,9 +28,13 @@ tri-state drivers into a mux, not an AND. So the design has no tri-states:
   with its value while enabled and all ones (released) otherwise.
 - The datapath ANDs every driver of a bus into one `drivers_*` signal,
   including the drivers from outside the datapath.
-- @ref bus_multiplexer applies the open drain MOSFETs, and `SB/DB` and `SB/ADH`
+- @ref bus_multiplexer applies the open drain MOSFETs, and the pass MOSFETs
   merge the buses they connect, giving the `bus_*` values that every subunit
-  reads.
+  reads. `SB/DB` and `SB/ADH` join SB with DB and ADH. The data input latch
+  drives a node of its own, which `DL/DB`, `DL/ADH` and `DL/ADL` join to DB,
+  ADH and ADL, so its value goes to the bus multiplexer rather than into the
+  `drivers_*` ANDs. Two of those pass MOSFETs on join their buses into one
+  node: during a reset hold, PCL on DB pulls ADH low through it.
 
 Subunits outside the datapath (e.g. the ALU) drive the buses through the
 `drive_*` ports, all ones when not driving, and read them from the `databus_*`
@@ -78,8 +82,10 @@ Every register powers up as 0.
 
 On every metaclock edge, the register takes its input (`data_in`, SB, or the
 data pins) if its load signal (`load`, `SB/AC`, or Phi2) was high, and holds
-its value otherwise. Each output port drives the held value while its enable
-is high, independently of the others, and reads all ones otherwise.
+its value otherwise. Each output port of the index register and the
+accumulator drives the held value while its enable is high, independently of
+the others, and reads all ones otherwise. The data input latch always outputs
+its value, which the bus multiplexer's pass MOSFETs join to the buses.
 
 ### data_output_latch
 
@@ -93,7 +99,10 @@ On every metaclock edge, the input latch takes SB if `SB/S` was high, and the
 output latch takes the input latch's old value if Phi2 was high. `S/SB` and
 `S/ADL` drive the output latch. So a value loaded from SB reaches the outputs
 only in a later Phi2, and S keeps driving its old value while it loads a new
-one (as JSR needs).
+one (as JSR needs). If `SB/S` was low and `S/S` was high, the input latch takes
+the output latch's node: the output latch, wired-ANDed with SB if `S/SB` was
+high and with ADL if `S/ADL` was. So with nothing else on the bus, the refresh
+keeps S's value, and LAS's operand on SB pulls bits of S low.
 
 ### status_register
 
@@ -141,11 +150,17 @@ that the design's two nibble incrementers carry into each other correctly.
 For every combination of drivers and controls, a bit of a bus reads 0 exactly
 when something on its node pulls it low: the bus's own drivers (from inside or
 outside the datapath), its open drain MOSFETs (`0/ADL0`-`0/ADL2`, `0/ADH0`,
-`0/ADH(1-7)`), or a bus that `SB/DB` or `SB/ADH` joins it to. So a joined bus
-always reads the same as SB, and ADL never sees any other bus. Cover checks
-reach, among others, the NMI vector's low byte (0xFA) formed by the open drain
-MOSFETs alone, ADH pulling DB low through SB, and an internal and an external
-driver wired-AND together.
+`0/ADH(1-7)`), or a node the pass MOSFETs join it to, directly or through
+other buses: SB (`SB/DB`, `SB/ADH`), or the data input latch's node (`DL/DB`,
+`DL/ADH`, `DL/ADL`), which the latch's own value pulls low too. The harness
+works that out by passing the pulled-down bits across every pass MOSFET
+that's on, once per MOSFET a chain can cross, rather than by naming the
+groups. So a bus joined to SB always reads the same as SB, two buses joined to
+the latch's node read the same, only that node reaches ADL, and the latch
+reaches no bus while its pass MOSFETs are off. Cover checks reach, among
+others, the NMI vector's low byte (0xFA) formed by the open drain MOSFETs
+alone, ADH pulling DB low through SB, DB pulling ADH low through the latch's
+node, and SB reaching ADL through ADH and the latch's node.
 
 ### mos_6502_datapath
 
@@ -161,15 +176,20 @@ their documentation defines them, the same as the proofs above:
   flags only load during Phi1. DL, S and PCL/PCH only load during Phi2.
 - PCL's carry out increments PCH.
 - Each bus reads the wired-AND of every driver on it, inside the datapath or
-  outside it, and SB/DB and SB/ADH join SB with DB and ADH.
+  outside it, and the pass MOSFETs join buses into one node: SB/DB and SB/ADH
+  join SB with DB and ADH, and DL/DB, DL/ADH and DL/ADL join DL's node with
+  DB, ADH and ADL.
+- `S/S` refreshes the stack pointer's input latch from its output latch's
+  node, which `S/SB` and `S/ADL` join to SB and ADL (LAS).
 - The address pins and the flags hold through Phi2, and the data pins drive
   the data output register through Phi2 of a write.
 
 Every input changes only as a phase starts. The proof assumes what the random
 logic guarantees: A, X, Y and the stack pointer don't load from SB during
-Phi2, PCLS and PCHS never select both sources, and P isn't pushed onto DB
-while DBZ/Z loads Z from it. A cover check reaches A and X on SB together, as
-SBX does.
+Phi2 (nor does `S/S` refresh S), PCLS and PCHS never select both sources, and
+P isn't pushed onto DB while DBZ/Z loads Z from it. Cover checks reach A and X
+on SB together, as SBX does, DB pulling ADH low through DL's node, and LAS
+loading S AND the operand into S.
 
 PDR can't prove Z directly: under DBZ/Z, Z loads from the NOR of all of DB,
 which it can't learn one bit at a time. So `datapath.sby` splits the proof

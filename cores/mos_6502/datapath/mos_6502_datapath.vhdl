@@ -9,7 +9,9 @@
 --! (drive_*), are ANDed together, the same wired-AND as the real chip's
 --! precharged buses. The @ref bus_multiplexer then applies the open drain
 --! MOSFETs and the pass MOSFETs to give the bus values (bus_*) that every
---! subunit reads.
+--! subunit reads. The data input latch drives a node of its own, which pass
+--! MOSFETs join to DB, ADH and ADL, so it goes to the bus multiplexer
+--! separately.
 
 library ieee;
 use ieee.std_logic_1164.all;
@@ -99,6 +101,8 @@ entity mos_6502_datapath is
         output_enable_S_SB: in std_ulogic;
         --! @ref MOS_6502_Signal_S_ADL
         output_enable_S_ADL: in std_ulogic;
+        --! @ref MOS_6502_Signal_S_S
+        refresh_S_S: in std_ulogic;
 
         -- Address bus registers
         --! @ref MOS_6502_Signal_ADH_ABH
@@ -204,8 +208,12 @@ architecture rtl of mos_6502_datapath is
             drive_DB: in std_ulogic_vector(7 downto 0);
             drive_ADH: in std_ulogic_vector(7 downto 0);
             drive_ADL: in std_ulogic_vector(7 downto 0);
+            drive_DL: in std_ulogic_vector(7 downto 0);
             connect_SB_DB: in std_ulogic;
             connect_SB_ADH: in std_ulogic;
+            connect_DL_DB: in std_ulogic;
+            connect_DL_ADH: in std_ulogic;
+            connect_DL_ADL: in std_ulogic;
             clear_0_ADL0: in std_ulogic;
             clear_0_ADL1: in std_ulogic;
             clear_0_ADL2: in std_ulogic;
@@ -243,9 +251,11 @@ architecture rtl of mos_6502_datapath is
             signal_S_SB: in std_ulogic;
             signal_S_ADL: in std_ulogic;
             signal_SB_S: in std_ulogic;
+            signal_S_S: in std_ulogic;
             bus_SB_in: in std_ulogic_vector(7 downto 0);
             bus_SB_out: out std_ulogic_vector(7 downto 0);
-            bus_ADL: out std_ulogic_vector(7 downto 0);
+            bus_ADL_in: in std_ulogic_vector(7 downto 0);
+            bus_ADL_out: out std_ulogic_vector(7 downto 0);
             metaclock: in std_ulogic
         );
     end component;
@@ -253,12 +263,7 @@ architecture rtl of mos_6502_datapath is
         port(
             load: in std_ulogic;
             data_in: in std_ulogic_vector(7 downto 0);
-            db_bus_enable_DL_DB: in std_ulogic;
-            db_bus_port: out std_ulogic_vector(7 downto 0);
-            adh_bus_enable_DL_ADH: in std_ulogic;
-            adh_bus_port: out std_ulogic_vector(7 downto 0);
-            adl_bus_enable_DL_ADL: in std_ulogic;
-            adl_bus_port: out std_ulogic_vector(7 downto 0);
+            data_out: out std_ulogic_vector(7 downto 0);
             metaclock: in std_ulogic
         );
     end component;
@@ -351,9 +356,12 @@ architecture rtl of mos_6502_datapath is
     --! What each subunit drives onto each bus: its value while enabled, and
     --! all ones otherwise
     signal AC_SB, X_SB, Y_SB, S_SB: std_ulogic_vector(7 downto 0);
-    signal AC_DB, P_DB, DL_DB, PCL_DB, PCH_DB: std_ulogic_vector(7 downto 0);
-    signal DL_ADH, PCH_ADH: std_ulogic_vector(7 downto 0);
-    signal S_ADL, DL_ADL, PCL_ADL: std_ulogic_vector(7 downto 0);
+    signal AC_DB, P_DB, PCL_DB, PCH_DB: std_ulogic_vector(7 downto 0);
+    signal PCH_ADH: std_ulogic_vector(7 downto 0);
+    signal S_ADL, PCL_ADL: std_ulogic_vector(7 downto 0);
+    --! The data input latch's value, on the node that DL/DB, DL/ADH and
+    --! DL/ADL join to the buses
+    signal DL_node: std_ulogic_vector(7 downto 0);
     --! Every driver of each bus, ANDed together (the wired-AND)
     signal drivers_SB: std_ulogic_vector(7 downto 0);
     signal drivers_DB: std_ulogic_vector(7 downto 0);
@@ -382,9 +390,9 @@ architecture rtl of mos_6502_datapath is
 begin
     -- #region Buses
     drivers_SB <= AC_SB and X_SB and Y_SB and S_SB and drive_SB;
-    drivers_DB <= AC_DB and P_DB and DL_DB and PCL_DB and PCH_DB and drive_DB;
-    drivers_ADH <= DL_ADH and PCH_ADH and drive_ADH;
-    drivers_ADL <= S_ADL and DL_ADL and PCL_ADL and drive_ADL;
+    drivers_DB <= AC_DB and P_DB and PCL_DB and PCH_DB and drive_DB;
+    drivers_ADH <= PCH_ADH and drive_ADH;
+    drivers_ADL <= S_ADL and PCL_ADL and drive_ADL;
 
     MUX: bus_multiplexer
         port map(
@@ -392,8 +400,12 @@ begin
             drive_DB => drivers_DB,
             drive_ADH => drivers_ADH,
             drive_ADL => drivers_ADL,
+            drive_DL => DL_node,
             connect_SB_DB => connect_SB_DB,
             connect_SB_ADH => connect_SB_ADH,
+            connect_DL_DB => output_enable_DL_DB,
+            connect_DL_ADH => output_enable_DL_ADH,
+            connect_DL_ADL => output_enable_DL_ADL,
             clear_0_ADL0 => clear_0_ADL0,
             clear_0_ADL1 => clear_0_ADL1,
             clear_0_ADL2 => clear_0_ADL2,
@@ -443,9 +455,11 @@ begin
             signal_S_SB => output_enable_S_SB,
             signal_S_ADL => output_enable_S_ADL,
             signal_SB_S => load_SB_S,
+            signal_S_S => refresh_S_S,
             bus_SB_in => bus_SB,
             bus_SB_out => S_SB,
-            bus_ADL => S_ADL,
+            bus_ADL_in => bus_ADL,
+            bus_ADL_out => S_ADL,
             metaclock => metaclock
         );
     P_REG: status_register
@@ -503,12 +517,7 @@ begin
         port map(
             load => phi2,
             data_in => data_in,
-            db_bus_enable_DL_DB => output_enable_DL_DB,
-            db_bus_port => DL_DB,
-            adh_bus_enable_DL_ADH => output_enable_DL_ADH,
-            adh_bus_port => DL_ADH,
-            adl_bus_enable_DL_ADL => output_enable_DL_ADL,
-            adl_bus_port => DL_ADL,
+            data_out => DL_node,
             metaclock => metaclock
         );
     DOR: data_output_latch

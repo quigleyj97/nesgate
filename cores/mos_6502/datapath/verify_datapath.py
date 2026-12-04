@@ -34,6 +34,7 @@ CONTROL_SIGNALS = [
     "load_SB_S",
     "output_enable_S_SB",
     "output_enable_S_ADL",
+    "refresh_S_S",
     "load_ADH_ABH",
     "load_ADL_ABL",
     "load_PCL_PCL",
@@ -418,6 +419,52 @@ async def test_stack_pointer(dut: "DUT"):
     dut.output_enable_S_SB.value = 1
     await Timer(1, unit="ns")
     assert dut.databus_SB.value == 0xFD
+
+
+@cocotb.test()
+async def test_stack_pointer_refresh_through_sb(dut: "DUT"):
+    """S/S refreshes S from its output latch, which S/SB joins to SB. With
+    SB/DB joining the data input latch too, SB reads S AND the operand, and
+    S takes that back, without SB/S (LAS)."""
+    await reset(dut)
+    await load_from_sb(dut, dut.load_SB_S, 0xF3)
+    await phase(dut.phi2)
+    dut.data_in.value = 0x5E
+    await Timer(1, unit="ns")
+    await pulse(dut.phi2)
+
+    dut.output_enable_S_SB.value = 1
+    dut.connect_SB_DB.value = 1
+    dut.output_enable_DL_DB.value = 1
+    await Timer(1, unit="ns")
+    assert dut.databus_SB.value == 0x52
+    await pulse(dut.refresh_S_S)
+    dut.output_enable_S_SB.value = 0
+    dut.connect_SB_DB.value = 0
+    dut.output_enable_DL_DB.value = 0
+    await phase(dut.phi2)
+
+    dut.output_enable_S_ADL.value = 1
+    await Timer(1, unit="ns")
+    assert dut.databus_ADL.value == 0x52, "S should hold S AND the operand"
+
+
+@cocotb.test()
+async def test_data_input_latch_joins_buses(dut: "DUT"):
+    """The data input latch drives one node, which DL/DB and DL/ADH join to
+    DB and ADH, so the two buses become one node: PCL on DB pulls ADH low
+    through it, as during a reset hold."""
+    await reset(dut)
+    await load_pc(dut, 0x040C)
+    dut.data_in.value = 0xC7
+    await Timer(1, unit="ns")
+    await pulse(dut.phi2)
+
+    dut.output_enable_PCL_DB.value = 1
+    dut.output_enable_DL_DB.value = 1
+    dut.output_enable_DL_ADH.value = 1
+    await Timer(1, unit="ns")
+    assert (int(dut.databus_DB.value), int(dut.databus_ADH.value)) == (0x04, 0x04)
 
 
 @cocotb.test()

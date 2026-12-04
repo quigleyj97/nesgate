@@ -13,8 +13,10 @@
 // at a time:
 //
 // - A, X, Y and the stack pointer's input latch take SB (SB/AC, SB/X, SB/Y,
-//   SB/S), and hold otherwise. The stack pointer's output latch, S, takes the
-//   input latch during Phi2.
+//   SB/S), and hold otherwise, except that S/S refreshes the stack pointer's
+//   input latch from its output latch's node: S, wired-ANDed with SB while
+//   S/SB joins them and with ADL while S/ADL does (LAS). The stack pointer's
+//   output latch, S, takes the input latch during Phi2.
 // - DL takes the data pins during Phi2, and the data output register takes
 //   DB during Phi1. The data pins drive the data output register during Phi2
 //   of a write (R/W low), and read all ones otherwise.
@@ -31,10 +33,11 @@
 //   isn't enabled puts all ones on it. The open drain MOSFETs (0/ADL0-2,
 //   0/ADH0, 0/ADH(1-7)) are drivers that put 0 on their bits. SB/DB and
 //   SB/ADH join SB with DB and ADH into one node. Unofficial opcodes like SBX
-//   rely on this.
+//   rely on this. DL drives a node of its own, which DL/DB, DL/ADH and DL/ADL
+//   join to DB, ADH and ADL, so two of them join those buses too.
 //
-// The random logic loads A, X, Y and the stack pointer's input latch only
-// outside Phi2, never selects both of PCLS's or both of PCHS's sources, and
+// The random logic loads A, X, Y and the stack pointer's input latch (SB/S or
+// S/S) only outside Phi2, never selects both of PCLS's or both of PCHS's sources, and
 // never pushes P (P/DB) while DBZ/Z loads Z from DB during Phi1, which would
 // loop Z through an inverter. The harness assumes the same. Each input changes only as a phase starts.
 // Everything powers up as 0.
@@ -64,6 +67,7 @@ module datapath_formal (
     input sb_y,
     input y_sb,
     input sb_s,
+    input s_s,
     input s_sb,
     input s_adl,
     input adh_abh,
@@ -150,6 +154,7 @@ module datapath_formal (
         .load_SB_S(sb_s),
         .output_enable_S_SB(s_sb),
         .output_enable_S_ADL(s_adl),
+        .refresh_S_S(s_s),
         .load_ADH_ABH(adh_abh),
         .load_ADL_ABL(adl_abl),
         .load_PCL_PCL(pcl_pcl),
@@ -194,9 +199,9 @@ module datapath_formal (
     );
 
     // #region Inputs
-    wire [91:0] f_inputs = {data_in, drive_sb, drive_db, drive_adh, drive_adl,
+    wire [92:0] f_inputs = {data_in, drive_sb, drive_db, drive_adh, drive_adl,
         sb_db, sb_adh, zero_adl0, zero_adl1, zero_adl2, zero_adh0, zero_adh_1_7,
-        sb_ac, ac_sb, ac_db, sb_x, x_sb, sb_y, y_sb, sb_s, s_sb, s_adl,
+        sb_ac, ac_sb, ac_db, sb_x, x_sb, sb_y, y_sb, sb_s, s_s, s_sb, s_adl,
         adh_abh, adl_abl, pcl_pcl, adl_pcl, i_pc, pcl_db, pcl_adl,
         pch_pch, adh_pch, pch_db, pch_adh, dl_db, dl_adl, dl_adh, r_not_w,
         p_db, ir5, acr, avr, db0_c, ir5_c, acr_c, db1_z, dbz_z, db2_i, ir5_i,
@@ -204,7 +209,7 @@ module datapath_formal (
 
     // Each input only changes as a phase starts
     reg f_past_valid = 1'b0;
-    reg [91:0] f_inputs_was = 92'b0;
+    reg [92:0] f_inputs_was = 93'b0;
     always @(posedge metaclock) begin
         f_past_valid <= 1'b1;
         f_inputs_was <= f_inputs;
@@ -214,7 +219,7 @@ module datapath_formal (
             assume_inputs_hold: assume (f_inputs == f_inputs_was);
         end
         if (phi2) begin
-            assume_no_sb_load_phi2: assume (!sb_ac && !sb_x && !sb_y && !sb_s);
+            assume_no_sb_load_phi2: assume (!sb_ac && !sb_x && !sb_y && !sb_s && !s_s);
         end
         assume_one_pcl_source: assume (!(pcl_pcl && adl_pcl));
         assume_one_pch_source: assume (!(pch_pch && adh_pch));
@@ -243,8 +248,11 @@ module datapath_formal (
     wire [7:0] f_ac_now = sb_ac ? bus_sb : f_ac;
     wire [7:0] f_x_now = sb_x ? bus_sb : f_x;
     wire [7:0] f_y_now = sb_y ? bus_sb : f_y;
-    wire [7:0] f_s_in_now = sb_s ? bus_sb : f_s_in;
     wire [7:0] f_s_now = phi2 ? f_s_in : f_s;
+    // The stack pointer's output latch's node, as S/SB and S/ADL join it to
+    // the buses
+    wire [7:0] f_s_node = f_s_now & (s_sb ? bus_sb : 8'hff) & (s_adl ? bus_adl : 8'hff);
+    wire [7:0] f_s_in_now = sb_s ? bus_sb : s_s ? f_s_node : f_s_in;
     wire [7:0] f_dl_now = phi2 ? data_in : f_dl;
     wire [7:0] f_dor_now = phi1 ? bus_db : f_dor;
     wire [7:0] f_pcls_now = phi1 && pcl_pcl ? f_pcl
@@ -306,25 +314,36 @@ module datapath_formal (
     wire [7:0] f_on_db = drive_db
         & when_enabled(ac_db, f_ac_now)
         & when_enabled(p_db, f_pushed_p)
-        & when_enabled(dl_db, f_dl_now)
         & when_enabled(pcl_db, f_pcl_now)
         & when_enabled(pch_db, f_pch_now);
     wire [7:0] f_on_adh = drive_adh
-        & when_enabled(dl_adh, f_dl_now)
         & when_enabled(pch_adh, f_pch_now)
         & when_enabled(zero_adh0, 8'hfe)
         & when_enabled(zero_adh_1_7, 8'h01);
     wire [7:0] f_on_adl = drive_adl
         & when_enabled(s_adl, f_s_now)
-        & when_enabled(dl_adl, f_dl_now)
         & when_enabled(pcl_adl, f_pcl_now)
         & when_enabled(zero_adl0, 8'hfe)
         & when_enabled(zero_adl1, 8'hfd)
         & when_enabled(zero_adl2, 8'hfb);
-    // SB/DB and SB/ADH join SB with DB and ADH into one node
-    wire [7:0] f_sb_node = f_on_sb
-        & when_enabled(sb_db, f_on_db)
-        & when_enabled(sb_adh, f_on_adh);
+    // The five nodes, {DL, ADL, ADH, DB, SB}, and the pass MOSFETs that join
+    // them, {DL/ADL, DL/ADH, DL/DB, SB/ADH, SB/DB}
+    wire [39:0] f_on = {f_dl_now, f_on_adl, f_on_adh, f_on_db, f_on_sb};
+    wire [4:0] f_joins = {dl_adl, dl_adh, dl_db, sb_adh, sb_db};
+    // One round of sharing: each node takes the AND of every node a pass
+    // MOSFET that's on joins it to. Five nodes are at most four MOSFETs
+    // apart, so four rounds leave each node with the AND of every node joined
+    // to it.
+    function [39:0] share(input [39:0] on, input [4:0] joins);
+        share = {
+            on[39:32] & when_enabled(joins[2], on[15:8])
+                & when_enabled(joins[3], on[23:16]) & when_enabled(joins[4], on[31:24]),
+            on[31:24] & when_enabled(joins[4], on[39:32]),
+            on[23:16] & when_enabled(joins[1], on[7:0]) & when_enabled(joins[3], on[39:32]),
+            on[15:8] & when_enabled(joins[0], on[7:0]) & when_enabled(joins[2], on[39:32]),
+            on[7:0] & when_enabled(joins[0], on[15:8]) & when_enabled(joins[1], on[23:16])};
+    endfunction
+    wire [39:0] f_nodes = share(share(share(share(f_on, f_joins), f_joins), f_joins), f_joins);
     // #endregion
 
     always @(posedge metaclock) begin
@@ -349,10 +368,10 @@ module datapath_formal (
     always @* begin
         // The end of each phase, once every register has settled
         if (last_edge) begin
-            check_sb: assert (bus_sb == f_sb_node);
-            check_db: assert (bus_db == (sb_db ? f_sb_node : f_on_db));
-            check_adh: assert (bus_adh == (sb_adh ? f_sb_node : f_on_adh));
-            check_adl: assert (bus_adl == f_on_adl);
+            check_sb: assert (bus_sb == f_nodes[7:0]);
+            check_db: assert (bus_db == f_nodes[15:8]);
+            check_adh: assert (bus_adh == f_nodes[23:16]);
+            check_adl: assert (bus_adl == f_nodes[31:24]);
             check_address: assert (address == f_address_now);
             check_c: assert (c_out == f_c_now);
             check_z: assert (z_out == f_z_now);
@@ -421,6 +440,14 @@ module datapath_formal (
             // The NMI vector's low byte, from the open drain MOSFETs alone
             reach_vector: cover (bus_adl == 8'hfa && drive_adl == 8'hff
                 && !s_adl && !dl_adl && !pcl_adl);
+            // DB's drivers pull ADH low through DL's node, as PCL does during
+            // a reset hold
+            reach_dl_joins_db_adh: cover (dl_db && dl_adh && !sb_db && !sb_adh
+                && drive_adh == 8'hff && !pch_adh && !zero_adh0 && !zero_adh_1_7
+                && bus_adh != 8'hff && bus_adh != f_dl);
+            // LAS: S/S takes S AND the rest of SB back into S
+            reach_las: cover (phi1 && s_s && s_sb && !sb_s && f_s != 8'hff
+                && f_s_in_now != f_s);
         end
     end
 endmodule

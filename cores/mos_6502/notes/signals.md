@@ -12,6 +12,12 @@ with a few signals that don't come from the decoder.
 ### `DL/ADL` Data Input Latch ADL Bus Output Enable {#MOS_6502_Signal_DL_ADL}
 ### `DL/ADH` Data Input Latch ADH Bus Output Enable {#MOS_6502_Signal_DL_ADH}
 
+The data input latch drives a single node, and these are pass MOSFETs from
+that node to each bus, so @ref bus_multiplexer models them, along with `SB/DB`
+and `SB/ADH`. With one on, the latch drives that bus. With two on, their buses
+are one node too, wired-ANDed with the latch: during a reset hold, `DL/DB` and
+`DL/ADH` are on while PCL is on DB, so PCL pulls ADH low.
+
 ## Address bus register signals
 
 ### `ADH/ABH` Load ABH from ADH bus {#MOS_6502_Signal_ADH_ABH}
@@ -105,11 +111,15 @@ nibble, so the program counter wraps from `0xFFFF` to `0x0000`.
 ### `SB/S` Load value into S register from SB bus {#MOS_6502_Signal_SB_S}
 ### `S/S` Refresh S register value {#MOS_6502_Signal_S_S}
 
-Asserted whenever `SB/S` isn't. The @ref random_logic_controller makes it, but
-the @ref stack_pointer doesn't use it: the real register needs it to refresh
-its input latch from its output latch, to keep its value valid between many CPU
-cycles (since it might be a long time between reads/writes), but that is not
-necessary on FPGA fabric.
+Asserted during Phi1 whenever `SB/S` isn't. It refreshes the input latch from
+the output latch, which the real register needs to keep its value valid
+between many CPU cycles (it might be a long time between reads and writes).
+
+`S/S`, `S/SB` and `S/ADL` are all pass MOSFETs on the output latch's node, so
+the refresh takes that node as the buses joined to it leave it: S, wired-ANDed
+with SB while `S/SB` is on, and with ADL while `S/ADL` is on. With nothing
+else on the bus, that's S again. LAS relies on it: S on SB is wired-ANDed with
+the operand, and `S/S` takes the result back into S, without `SB/S`.
 
 `SB/S` loads the input latch during Phi1, and the output latch, which drives
 `S/SB` and `S/ADL`, follows it during Phi2.
@@ -173,6 +183,11 @@ right shift is loaded straight from DB0 (`DB0/C`), not from `ACR`.
 ### `ADD/SB(7)` - Enable Adder Hold Register SB Bus Outpu, bit 7 {#MOS6502_ADD_SB_7}
 ### `0/ADD` - Load 0s into the A input register {#MOS6502_0_ADD}
 ### `SB/ADD` - Load from the SB bus into the A input register {#MOS6502_SB_ADD}
+
+Complements: the A input register takes SB unless the random logic selects 0.
+In the cycle after a push or pull, `STKOP` has the adder write the new S back
+over SB (`ADD/SB`, `SB/S`), and it's also one of the sources of `0/ADD`, so A
+takes 0 rather than the new S.
 
 ## Register control signals 
 ### `SB/AC` - Load from SB bus into the accumulator {#MOS_6502_Signal_SB_AC}

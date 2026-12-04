@@ -1,12 +1,17 @@
 library ieee;
 use ieee.std_logic_1164.all;
 
---! Data input latch for the MOS 6502, connected to the DB, ADL, and ADH buses
+--! Data input latch for the MOS 6502
 --! @details On the real chip, the data input latch is open during Phi2, and
 --! keeps the value on the data pins when Phi2 falls, which is when external
 --! memory has settled the bus. FPGA fabric can't synthesize a level-sensitive
 --! latch cleanly, so `load` is sampled on the @ref metaclock instead, and the
 --! latch follows the data pins one metaclock behind while it's high.
+--!
+--! The latch drives a single node, which pass MOSFETs join to DB, ADH and ADL
+--! (`DL/DB`, `DL/ADH`, `DL/ADL`). With two of them on, the two buses are one
+--! node, so the @ref bus_multiplexer models them, along with `SB/DB` and
+--! `SB/ADH`, and this entity only outputs the latched value.
 entity data_input_latch is
     port(
         --! Load signal for the register from the data input
@@ -14,18 +19,9 @@ entity data_input_latch is
         load: in std_ulogic;
         --! The data to be loaded into the register, maps to D0-D7
         data_in: in std_ulogic_vector(7 downto 0);
-        --! @ref MOS_6502_Signal_DL_DB
-        db_bus_enable_DL_DB: in std_ulogic;
-        --! @ref MOS_6502_DB
-        db_bus_port: out std_ulogic_vector(7 downto 0);
-        --! @ref MOS_6502_Signal_DL_ADH
-        adh_bus_enable_DL_ADH: in std_ulogic;
-        --! @ref MOS_6502_ADH
-        adh_bus_port: out std_ulogic_vector(7 downto 0);
-        --! @ref MOS_6502_Signal_DL_ADL
-        adl_bus_enable_DL_ADL: in std_ulogic;
-        --! @ref MOS_6502_ADL
-        adl_bus_port: out std_ulogic_vector(7 downto 0);
+        --! The latched value, which drives the node that `DL/DB`, `DL/ADH`
+        --! and `DL/ADL` join to the buses
+        data_out: out std_ulogic_vector(7 downto 0);
         --! Clock to drive the latch circuitry
         --! @ref metaclock
         metaclock: in std_ulogic
@@ -44,7 +40,5 @@ begin
         end if;
     end process;
 
-    db_bus_port <= register_data when db_bus_enable_DL_DB = '1' else (others => '1');
-    adh_bus_port <= register_data when adh_bus_enable_DL_ADH = '1' else (others => '1');
-    adl_bus_port <= register_data when adl_bus_enable_DL_ADL = '1' else (others => '1');
+    data_out <= register_data;
 end architecture;
