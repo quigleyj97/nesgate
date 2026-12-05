@@ -14,7 +14,7 @@ use ieee.std_logic_1164.all;
 --! - The value latch, a dynamic node fed by pass MOSFETs. `load` puts
 --!   `value_in` on it, `clear` grounds it, and `step` copies the carry latch
 --!   into it. Otherwise it's refreshed from itself, which on FPGA fabric just
---!   means it holds. `load` beats `clear`, which beats `step`.
+--!   means it holds. `clear` beats `load`, which beats `step`.
 --! - The carry latch, which opens while `clock` is high (ACLK1 for most
 --!   counters, Phi1 for the triangle channel's). It stores the bit's next
 --!   value: toggled if the carry into the bit is set, otherwise unchanged.
@@ -31,6 +31,15 @@ use ieee.std_logic_1164.all;
 --! next step would wrap around: when the counter is all ones counting up, or
 --! all zeros counting down. The control logic uses it to reload the counter,
 --! or to stop it.
+--!
+--! `clear` is always @ref Ricoh_2A03_Signal_RES. Reset holds the counter at
+--! zero, which usually makes the control logic reload it, so `clear` and
+--! `load` are often on together. Then the load MOSFETs join `value_in`'s node
+--! to the grounded value latch, which grounds that node too. Where `value_in`
+--! is a register's output node, that register's refresh latches the zero
+--! (during reset ACLK1 and ACLK2 overlap, so the refresh is open at the same
+--! time), and the register comes out of reset cleared. The channels model
+--! that next to each register their counters load from.
 --!
 --! Both latches are sampled on the @ref metaclock while their enable is high,
 --! like the rest of the 2A03's latches.
@@ -90,10 +99,10 @@ begin
                 stepped <= value xor carries(width - 1 downto 0);
             end if;
 
-            if load = '1' then
-                value <= value_in;
-            elsif clear = '1' then
+            if clear = '1' then
                 value <= (others => '0');
+            elsif load = '1' then
+                value <= value_in;
             elsif step = '1' then
                 value <= stepped;
             end if;

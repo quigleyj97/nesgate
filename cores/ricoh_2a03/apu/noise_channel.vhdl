@@ -18,7 +18,9 @@ use ieee.numeric_std.all;
 --! with only bit 0 set, and then reloads the seed. The seeds are picked so
 --! that it reloads every 2, 4, 8, 16, 32, 48, 64, 80, 101, 127, 190, 254, 381,
 --! 508, 1017 or 2034 APU cycles. During reset it shifts in zeros, and once
---! it's all zeros it shifts in a one, so it can never get stuck.
+--! it's all zeros it shifts in a one, so it can never get stuck. ACLK1 and
+--! ACLK2 are both high during reset, so both of its latches are open at once,
+--! and the zeros run straight through: it's cleared within a phase.
 --!
 --! **Random LFSR.** Each reload of the frequency LFSR steps the 15-bit random
 --! LFSR. It shifts right, and feeds bit 0 XOR bit 1 (or bit 6, in mode 1)
@@ -30,6 +32,11 @@ use ieee.numeric_std.all;
 --! **Output.** The envelope's volume, while bit 0 of the random LFSR is clear
 --! and the length counter hasn't finished (@ref Ricoh_2A03_Signal_NOxx).
 --! While @ref Ricoh_2A03_Signal_LOCK is set, the volume all the time.
+--!
+--! **Reset** clears the period index: it grounds the index's input nodes,
+--! which ACLK1 copies into its latches. A write to `$400E` joins those nodes
+--! to the data bus, so during reset it pulls bits 3-0 of the bus low, which
+--! the channel drives as `bus_DB_out`.
 --!
 --! The LFSRs' input nodes load during ACLK2, and their output latches copy
 --! them during ACLK1. Every latch is sampled on the @ref metaclock while its
@@ -62,6 +69,9 @@ entity noise_channel is
         length_carry_LC: out std_ulogic;
         --! The channel's output (`RND`), for the DAC
         output_RND: out std_ulogic_vector(3 downto 0);
+        --! Drives @ref Ricoh_2A03_DB bits 3-0 low while `$400E` is written
+        --! during reset, all ones (released) otherwise
+        bus_DB_out: out std_ulogic_vector(7 downto 0);
         --! @ref metaclock
         metaclock: in std_ulogic
     );
@@ -177,7 +187,11 @@ begin
                 mode <= bus_DB_in(7);
             end if;
 
-            if NFLOAD = '1' then
+            if aclk1 = '1' and aclk2 = '1' then
+                -- Only during reset, which shifts in zeros: with both latches
+                -- open, they run straight through
+                frequency_nodes <= (others => '0');
+            elsif NFLOAD = '1' then
                 frequency_nodes <= SEEDS(to_integer(unsigned(period_index)));
             elsif NFSTEP = '1' then
                 frequency_nodes <= frequency_shift_in & frequency_lfsr(10 downto 1);
@@ -187,8 +201,12 @@ begin
                 random_registers <= random_shift_in & random_lfsr(14 downto 1);
             end if;
 
-            if aclk1 = '1' then
+            if aclk1 = '1' and aclk2 = '1' then
+                frequency_lfsr <= (others => '0');
+            elsif aclk1 = '1' then
                 frequency_lfsr <= frequency_nodes;
+            end if;
+            if aclk1 = '1' then
                 random_lfsr <= random_registers;
             end if;
         end if;
@@ -197,4 +215,6 @@ begin
     output_RND <= volume
         when (random_lfsr(0) = '0' and silenced_NORND = '0') or debug_lock_LOCK = '1'
         else "0000";
+    bus_DB_out <= "11110000" when write_W400E = '1' and reset_RES = '1'
+        else (others => '1');
 end architecture rtl;

@@ -153,3 +153,15 @@ async def test_length_carry(dut: "DUT"):
     assert dut.length_carry_LC.value == 0
     await clock.write("write_W4008", 0x7F)
     assert dut.length_carry_LC.value == 1
+
+
+@cocotb.test()
+async def test_write_during_reset_pulls_bus_low(dut: "DUT"):
+    """Reset grounds the output counter, and writing $401A joins it to the
+    data bus, so a write during reset pulls bits 4-0 low. The channel drives
+    nothing otherwise."""
+    clock = await setup(dut)
+    write = {"write_W401A": 1, "bus_DB_in": 0xFF}
+    assert await clock.drive_while(write | {"reset_RES": 1}) == 0xE0, "Didn't pull bits 4-0 low"
+    assert await clock.drive_while(write) == 0xFF, "Drove the bus outside reset"
+    assert await clock.drive_while({"reset_RES": 1}) == 0xFF, "Drove the bus without a write"

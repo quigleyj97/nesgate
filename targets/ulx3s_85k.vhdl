@@ -182,7 +182,10 @@ begin
         end if;
     end process;
 
-    data_in <= ram_data when ram_selected
+    -- Memory releases the data pins (all ones) while the CPU writes, since
+    -- the CPU reads them back then
+    data_in <= (others => '1') when read_not_write = '0'
+        else ram_data when ram_selected
         else led_register when led_selected
         else rom_data when rom_selected
         else (others => '0');

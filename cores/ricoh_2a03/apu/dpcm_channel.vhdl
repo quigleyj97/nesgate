@@ -20,7 +20,9 @@ use ieee.numeric_std.all;
 --! LFSR, which steps every APU cycle until it reaches the state with only bit
 --! 0 set, then reloads (`DFLOAD`). The seeds are picked so that it reloads
 --! every 214, 190, 170, 160, 143, 127, 113, 107, 95, 80, 71, 64, 53, 42, 36 or
---! 27 APU cycles.
+--! 27 APU cycles. During reset it shifts in zeros, and since ACLK1 and ACLK2
+--! are both high, so both of its latches are open at once, they run straight
+--! through: it's cleared within a phase.
 --!
 --! **Output.** Each reload:
 --!
@@ -41,7 +43,8 @@ use ieee.numeric_std.all;
 --! sample ends with loop set. Each fetch steps them (`DSSTEP`). After the
 --! last byte the channel disables itself, and sets its interrupt flag, unless
 --! loop is set. The address counter is 15 bits, plus `A15` tied high, so it
---! wraps from `$FFFF` to `$8000`.
+--! wraps from `$FFFF` to `$8000`. If they load during reset, which clears
+--! them, `$4012` and `$4013` are cleared too (see @ref apu_counter).
 --!
 --! While the channel is enabled and the sample buffer is empty, the next Phi2
 --! of a CPU read cycle starts a DMA (`DMAStart`), which drops
@@ -59,6 +62,10 @@ use ieee.numeric_std.all;
 --! Reading `$4015` puts it on bit 7, and the channel's enable on bit 4. It
 --! goes to the CPU as @ref Ricoh_2A03_Signal_DMCINT, through the
 --! @ref frame_counter.
+--!
+--! **Reset** grounds the output counter and the enable's input node, and
+--! writes to `$4011` and `$4015` join them to the data bus. So during reset a
+--! write to `$4011` pulls bits 6-1 of the bus low, and one to `$4015` bit 4.
 --!
 --! The chip keeps several control flip-flops' signals in complementary form.
 --! This entity keeps everything active-high. Every latch is sampled on the
@@ -101,8 +108,9 @@ entity dpcm_channel is
         dmc_interrupt_DMCINT: out std_ulogic;
         --! The address to fetch the next sample byte from (`DMC_A`)
         dmc_address: out std_ulogic_vector(15 downto 0);
-        --! Drives @ref Ricoh_2A03_DB bits 7 and 4 while reading `$4015`, all
-        --! ones (released) otherwise
+        --! Drives @ref Ricoh_2A03_DB bits 7 and 4 while reading `$4015`, and
+        --! low the bits of `$4011` and `$4015` that reset grounds while
+        --! writing them, all ones (released) otherwise
         bus_DB_out: out std_ulogic_vector(7 downto 0);
         --! The channel's output level (`DMC`), for the DAC
         output_DMC: out std_ulogic_vector(6 downto 0);
@@ -368,11 +376,17 @@ begin
             if write_W4011 = '1' then
                 output_bit_0 <= bus_DB_in(0);
             end if;
+            -- Grounded by the address and length counters while reset
+            -- clears them
             if write_W4012 = '1' then
                 address_register <= bus_DB_in;
+            elsif DSLOAD = '1' and reset_RES = '1' then
+                address_register <= (others => '0');
             end if;
             if write_W4013 = '1' then
                 length_register <= bus_DB_in;
+            elsif DSLOAD = '1' and reset_RES = '1' then
+                length_register <= (others => '0');
             end if;
 
             -- Interrupt and enable
@@ -429,7 +443,11 @@ begin
             end if;
 
             -- Rate
-            if DFLOAD = '1' then
+            if aclk1 = '1' and aclk2 = '1' then
+                -- Only during reset, which shifts in zeros: with both latches
+                -- open, they run straight through
+                frequency_nodes <= (others => '0');
+            elsif DFLOAD = '1' then
                 frequency_nodes <= SEEDS(to_integer(unsigned(rate_index)));
             elsif DFSTEP = '1' then
                 frequency_nodes <= frequency_shift_in & frequency_lfsr(8 downto 1);
@@ -446,6 +464,10 @@ begin
                 NOUT <= bit_counter_done;
                 SOUT_latch <= SOUT;
                 DOUT_latch <= DOUT;
+            end if;
+            if aclk1 = '1' and aclk2 = '1' then
+                frequency_lfsr <= (others => '0');
+            elsif aclk1 = '1' then
                 frequency_lfsr <= frequency_nodes;
             end if;
             if aclk2 = '1' then
@@ -461,6 +483,9 @@ begin
     dmc_interrupt_DMCINT <= interrupt_flag and irq_enabled;
     dmc_address <= '1' & address_count;
     bus_DB_out <= (7 => interrupt_flag, 4 => enabled, others => '1')
-        when read_R4015 = '1' else (others => '1');
+            when read_R4015 = '1'
+        else "10000001" when write_W4011 = '1' and reset_RES = '1'
+        else "11101111" when write_W4015 = '1' and reset_RES = '1'
+        else (others => '1');
     output_DMC <= output_level & output_bit_0;
 end architecture rtl;

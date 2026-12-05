@@ -40,6 +40,16 @@ programs avoid them, and the comparison stops before them:
 - A DMC fetch right after a sprite DMA write (see
   `Ricoh2A03Comparison.comparable`).
 
+**Floating pins.** During reset the 2A03 floats its address, R/W, `OUT` and
+`/IN` pins, and its CPU keeps running, on whatever the board's traces hold.
+The harness models those (see `Ricoh2A03Harness`), and the pins' probes
+(`BOARD_PINS`) compare the board's view of them, rather than the ports, which
+keep their values. rustic6502 changes an input pin once the clock edge that
+starts its half-cycle has settled, so a pin the edge changes is driven
+before /RES floats it. The 6502's comparison drives a change from the start
+of its half-cycle, which lets the VHDL's /RES act before the edge has driven
+the pins, so this one waits for each half-cycle to settle.
+
 The 2A03 has no RDY or SYNC pin, so its CPU's RDY is a probe, and the bus
 cycles' SYNC is the CPU's while it owns the address pins. Its decimal mode is
 cut, so `check_program` compares ADC and SBC with D set like any other
@@ -273,6 +283,10 @@ MULTIPLEXER_TRACE: list[Probe] = [
     replace(line("ab_use_spr_w", "SPR_PPU"), name="multiplexer:ab_use_spr_w"),
 ]
 
+#: The probes of pins the 2A03 floats during reset, and the field of the
+#: harness's `BoardPins` that holds each as the board sees it
+BOARD_PINS = {"out": "out", "joy1": "in0", "joy2": "in1"}
+
 #: The input pins a stimulus can drive. The 2A03 has no RDY pin.
 PINS: dict[str, str] = {
     "res": "reset_pin_n_RES",
@@ -428,6 +442,10 @@ class Ricoh2A03Comparison(NetlistComparison):
         #: which still read their forced values, so aren't compared until the
         #: next
         self._releasing: set[str] = set()
+        self._harness = cpu
+        #: The half-cycle whose pin changes are waiting for it to settle
+        self._settling: int | None = None
+        cpu.on_phase_settled = self._settled
 
     @classmethod
     async def start(  # type: ignore[override]
@@ -517,6 +535,17 @@ class Ricoh2A03Comparison(NetlistComparison):
             for handle, _, _ in self._forced:
                 handle.value = Release()
             self._forced = []
+            self._settling = None
+
+    def _drive(self, half_cycle: int):
+        """Make `half_cycle`'s pin changes once it has settled, rather than
+        from its start, as rustic6502 does (see `Ricoh2A03Harness._phase`)."""
+        self._settling = half_cycle
+
+    def _settled(self, phase: int):
+        if self._settling is not None:
+            super()._drive(self._settling)
+            self._settling = None
 
     async def _power_on_registers(self):
         """Run `POWER_ON_PROGRAM` on the VHDL, which carries every register
@@ -557,6 +586,11 @@ class Ricoh2A03Comparison(NetlistComparison):
     def _record(self, cycle: int, phase: int, differences: list[tuple[str, int | None, int | None]]):
         compared = [difference for difference in differences if difference[0] not in self._releasing]
         super()._record(cycle, phase, compared)
+
+    def _value(self, name: str) -> int | None:
+        if name in BOARD_PINS:
+            return getattr(self._harness.pins, BOARD_PINS[name])
+        return super()._value(name)
 
     # region Checks
 
@@ -639,8 +673,16 @@ class Ricoh2A03Comparison(NetlistComparison):
         return await self._run(memory, cycles, f"seed {seed}, $4010={control:02X}, {setup}")
 
     async def check_reset(self, seed: int, cycles: int, at: int) -> str | None:
-        """Run `check_apu`'s program, but pull /RES low for a few cycles at
-        cycle `at`, and compare everything after it too."""
+        """Run `check_apu`'s program, but pull /RES low at the start of cycle
+        `at` for six and a half cycles, and compare everything after it too.
+        The CPU keeps running while /RES is held, on whatever the floating
+        pins hold (see `Ricoh2A03Harness`).
+
+        /RES is released at the start of a Phi2. During reset ACLK1 and ACLK2
+        are both high in Phi1, and releasing /RES at the start of a Phi1
+        races ACLK2's fall: the latches it opens take a few gate delays' worth
+        of the APU's next state, which the netlist settles one way, and the
+        VHDL can't. During Phi2 both are low."""
         rng = random.Random(seed)
         body: list[int] = []
         for _ in range(24):
@@ -648,7 +690,7 @@ class Ricoh2A03Comparison(NetlistComparison):
         body += jump_here(self.code + len(body))
         registers = random_registers(rng)
         memory, setup = self.image(rng, 0x04, body, registers=registers)
-        stimulus = [PinChange(2 * at, "res", 0), PinChange(2 * at + 12, "res", 1)]
+        stimulus = [PinChange(2 * at, "res", 0), PinChange(2 * at + 13, "res", 1)]
         return await self._run(memory, cycles, f"seed {seed}, /RES at {at}, {setup}", stimulus)
 
     # endregion

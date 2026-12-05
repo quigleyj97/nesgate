@@ -122,9 +122,9 @@ async def test_duty_cycles(dut: "DUT"):
 
 @cocotb.test()
 async def test_low_periods_muted(dut: "DUT"):
-    """Periods 0-3 are muted. Period 8 is not."""
+    """Periods 0-7 are muted. Period 8 is not."""
     clock = await setup(dut)
-    for period in range(4):
+    for period in range(8):
         await configure(clock, duty=2, volume=15, period=period)
         assert set(await sample(dut, clock, 200)) == {0}, f"Period {period} wasn't muted"
     await configure(clock, duty=2, volume=15, period=8)
@@ -225,9 +225,10 @@ async def test_overflow_mutes(dut: "DUT"):
     assert set(await sample(dut, clock, 200)) == {0}, "Overflowing sweep wasn't muted"
     await half_frame(clock)
     assert int(dut.period_register.value) == 0x7FF, "The overflowing sweep was applied"
-    # $3FF + $1FF doesn't overflow
+    # $3FF + $1FF doesn't overflow. The duty counter only leaves 0 at the
+    # frequency counter's next reload, which can be up to $800 APU cycles away.
     await configure(clock, duty=2, volume=15, period=0x3FF, sweep=0x01)
-    assert 15 in await sample(dut, clock, 200), "Muted without overflowing"
+    assert 15 in await sample(dut, clock, 2 * 0x800 + 8), "Muted without overflowing"
 
 
 @cocotb.test()

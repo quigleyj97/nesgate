@@ -29,6 +29,11 @@ use ieee.std_logic_1164.all;
 --! Bit 5 also goes to the channel's @ref length_counter, inverted, as the
 --! carry into it (@ref Ricoh_2A03_Signal_xx_LC).
 --!
+--! Reset clears both counters. A quarter frame during reset (in 5-step mode,
+--! the frame counter makes one every APU cycle) reloads the decay counter,
+--! which joins bits 3-0 to the grounded counter, so they're cleared too (see
+--! @ref apu_counter).
+--!
 --! The real chip latches the reload flip-flop twice during ACLK1, once each
 --! way round, and this entity keeps one latch for both. The latches open
 --! during ACLK1, so a quarter frame acts on the state from the ACLK1 before
@@ -159,7 +164,12 @@ begin
             if write_control = '1' then
                 loop_envelope <= bus_DB_in(5);
                 constant_volume <= bus_DB_in(4);
+            end if;
+            -- Grounded by the decay counter while reset clears it
+            if write_control = '1' then
                 volume_register <= bus_DB_in(3 downto 0);
+            elsif decay_load = '1' and reset_RES = '1' then
+                volume_register <= (others => '0');
             end if;
 
             if write_length = '1' then

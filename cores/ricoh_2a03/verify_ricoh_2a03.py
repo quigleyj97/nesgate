@@ -561,8 +561,10 @@ async def test_netlist_dmc(dut: "DUT"):
 @cocotb.skipif(NO_NETLIST, reason=NO_NETLIST_REASON)
 @cocotb.test()
 async def test_netlist_apu_reset(dut: "DUT"):
-    """/RES goes low for 6 cycles in the middle of `test_netlist_apu`'s
-    programs: the APU resets what the netlist's does, and keeps the rest."""
+    """/RES goes low for six and a half cycles in the middle of `test_netlist_apu`'s
+    programs: the APU resets what the netlist's does, and keeps the rest.
+    The CPU isn't compared until the program has started over (see
+    `netlist.Ricoh2A03Comparison.check_reset`)."""
     await check_runs(dut, (
         lambda comparison, seed=seed: comparison.check_reset(seed, cycles=3000, at=1000 + 97 * seed)
         for seed in range(NETLIST_PROGRAMS)

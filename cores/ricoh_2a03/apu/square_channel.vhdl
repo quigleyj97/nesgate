@@ -49,7 +49,7 @@ use ieee.numeric_std.all;
 --!
 --! **Muting.** The output is silenced, whatever the sweep settings:
 --!
---! - while the period's bits 10-2 are all zero, so the period is below 4
+--! - while the period's bits 10-3 are all zero, so the period is below 8
 --!   (`SW_UVF`),
 --! - while raising the period would overflow 11 bits (`SW_OVF`), and
 --! - while the length counter has finished
@@ -58,6 +58,11 @@ use ieee.numeric_std.all;
 --! Otherwise the output is the envelope's volume while the duty cycle lets it
 --! through, as latched during ACLK1. While @ref Ricoh_2A03_Signal_LOCK is
 --! set, the output is the volume all the time.
+--!
+--! **Reset** clears the counters, so the frequency counter reloads every APU
+--! cycle, and the sweep counter on every half frame. Each reload joins the
+--! register it loads from to the grounded counter, so reset clears the
+--! period and the sweep period too (see @ref apu_counter).
 --!
 --! **The sweep loop.** On the die, the barrel shifter, the adder and the
 --! `SW_UVF` gate read `Fx`, which is the period register except during
@@ -194,7 +199,7 @@ architecture rtl of square_channel is
     signal sum: unsigned(11 downto 0);
     --! The sum, latched during ACLK1
     signal sum_latch: std_ulogic_vector(10 downto 0) := (others => '0');
-    --! `SW_UVF`: the period is below 4
+    --! `SW_UVF`: the period is below 8
     signal SW_UVF: std_ulogic;
     --! `SW_OVF`: raising the period would overflow
     signal SW_OVF: std_ulogic;
@@ -314,7 +319,7 @@ begin
     sum <= resize(unsigned(period_register), 12) + resize(unsigned(shifted), 12)
         + resize(adder_carry_in, 12);
     SW_OVF <= sum(11) and not DEC;
-    SW_UVF <= '1' when period_register(10 downto 2) = "000000000" else '0';
+    SW_UVF <= '1' when period_register(10 downto 3) = "00000000" else '0';
 
     SSTEP <= half_frame_LFO2 and not SWRELOAD and not sweep_done_latch;
     SLOAD <= half_frame_LFO2 and (SWRELOAD or sweep_done_latch);
@@ -331,21 +336,31 @@ begin
 
             if write_sweep_WR1 = '1' then
                 sweep_enabled <= bus_DB_in(7);
-                sweep_period <= bus_DB_in(6 downto 4);
                 DEC <= bus_DB_in(3);
                 SR <= bus_DB_in(2 downto 0);
+            end if;
+            -- Grounded by the sweep counter while reset clears it
+            if write_sweep_WR1 = '1' then
+                sweep_period <= bus_DB_in(6 downto 4);
+            elsif SLOAD = '1' and reset_RES = '1' then
+                sweep_period <= (others => '0');
             end if;
 
             -- The period register's node: written by the CPU during Phi2, or
             -- refreshed from Fx during ACLK2, which is the sum during
-            -- DO_SWEEP
+            -- DO_SWEEP. It's grounded by the frequency counter while reset
+            -- clears it.
             if write_period_low_WR2 = '1' then
                 period_register(7 downto 0) <= bus_DB_in;
+            elsif FLOAD = '1' and reset_RES = '1' then
+                period_register(7 downto 0) <= (others => '0');
             elsif aclk2 = '1' then
                 period_register(7 downto 0) <= Fx(7 downto 0);
             end if;
             if write_period_high_WR3 = '1' then
                 period_register(10 downto 8) <= bus_DB_in(2 downto 0);
+            elsif FLOAD = '1' and reset_RES = '1' then
+                period_register(10 downto 8) <= (others => '0');
             elsif aclk2 = '1' then
                 period_register(10 downto 8) <= Fx(10 downto 8);
             end if;

@@ -37,6 +37,14 @@ use ieee.std_logic_1164.all;
 --! The control bit also goes to the channel's @ref length_counter,
 --! inverted, as @ref Ricoh_2A03_Signal_xx_LC.
 --!
+--! **Reset** clears the counters, so the frequency counter reloads every CPU
+--! cycle, and the linear counter on a quarter frame while the reload flag is
+--! set. Each reload joins the register it loads from to the grounded
+--! counter, so reset clears the period, and can clear the linear counter's
+--! reload value (see @ref apu_counter). A debug write to `$401A` joins the
+--! output counter to the data bus the same way, so during reset it pulls
+--! bits 4-0 of the bus low, which the channel drives as `bus_DB_out`.
+--!
 --! The real chip latches the reload flip-flop twice during ACLK1, once each
 --! way round, and this entity keeps one latch for both. Every latch is
 --! sampled on the @ref metaclock while its enable is high.
@@ -70,6 +78,9 @@ entity triangle_channel is
         length_carry_LC: out std_ulogic;
         --! The channel's output (`TRI`), for the DAC
         output_TRI: out std_ulogic_vector(3 downto 0);
+        --! Drives @ref Ricoh_2A03_DB bits 4-0 low while `$401A` is written
+        --! during reset, all ones (released) otherwise
+        bus_DB_out: out std_ulogic_vector(7 downto 0);
         --! @ref metaclock
         metaclock: in std_ulogic
     );
@@ -187,13 +198,23 @@ begin
         if rising_edge(metaclock) then
             if write_W4008 = '1' then
                 control <= bus_DB_in(7);
+            end if;
+            -- The registers the counters load from are grounded by them
+            -- while reset clears them
+            if write_W4008 = '1' then
                 linear_register <= bus_DB_in(6 downto 0);
+            elsif TLOAD = '1' and reset_RES = '1' then
+                linear_register <= (others => '0');
             end if;
             if write_W400A = '1' then
                 period_register(7 downto 0) <= bus_DB_in;
+            elsif TFLOAD = '1' and reset_RES = '1' then
+                period_register(7 downto 0) <= (others => '0');
             end if;
             if write_W400B = '1' then
                 period_register(10 downto 8) <= bus_DB_in(2 downto 0);
+            elsif TFLOAD = '1' and reset_RES = '1' then
+                period_register(10 downto 8) <= (others => '0');
             end if;
 
             if quarter_frame_LFO1 = '1' and reload_latch = '1' and control = '0' then
@@ -214,4 +235,6 @@ begin
 
     length_carry_LC <= not control;
     output_TRI <= T(3 downto 0) when T(4) = '1' else not T(3 downto 0);
+    bus_DB_out <= "11100000" when write_W401A = '1' and reset_RES = '1'
+        else (others => '1');
 end architecture rtl;

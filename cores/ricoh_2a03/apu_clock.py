@@ -112,3 +112,14 @@ class ApuClock:
         """Write `value` to a register: put it on the data bus, and assert its
         strobe, during the next Phi2."""
         await self.cycle(phi2={strobe: 1, bus: value})
+
+    async def drive_while(self, signals: Signals, out: str = "bus_DB_out") -> int:
+        """Set `signals` for a whole CPU cycle, and return `out` at the end of
+        it, before clearing them: what an entity drives while they're set."""
+        for name, value in signals.items():
+            getattr(self.dut, name).value = value
+        await self.cycle()
+        driven = int(getattr(self.dut, out).value)
+        for name in signals:
+            getattr(self.dut, name).value = 0
+        return driven

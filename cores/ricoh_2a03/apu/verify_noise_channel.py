@@ -110,3 +110,15 @@ async def test_silenced(dut: "DUT"):
     assert set(await steps(dut, clock, 30)) == {0}, "Not silenced"
     dut.silenced_NORND.value = 0
     assert 9 in await steps(dut, clock, 30)
+
+
+@cocotb.test()
+async def test_write_during_reset_pulls_bus_low(dut: "DUT"):
+    """Reset grounds the period index's input nodes, and writing $400E joins
+    them to the data bus, so a write during reset pulls bits 3-0 low. The
+    channel drives nothing otherwise."""
+    clock = await setup(dut)
+    write = {"write_W400E": 1, "bus_DB_in": 0xFF}
+    assert await clock.drive_while(write | {"reset_RES": 1}) == 0xF0, "Didn't pull bits 3-0 low"
+    assert await clock.drive_while(write) == 0xFF, "Drove the bus outside reset"
+    assert await clock.drive_while({"reset_RES": 1}) == 0xFF, "Drove the bus without a write"

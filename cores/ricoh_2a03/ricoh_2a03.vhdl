@@ -38,15 +38,26 @@ use ieee.std_logic_1164.all;
 --! modeled by a keeper latch, which is sampled every metaclock and fills in
 --! the floating bits.
 --!
+--! A few registers drive it while they're written, too: reset grounds their
+--! input nodes, so a write during reset pulls those bits of the bus low,
+--! whatever the CPU writes (`$400E`, `$4011`, `$4015` and `$401A`; see the
+--! channels).
+--!
 --! The data pins are split into `data_in` and `data_out`, as on
---! @ref mos_6502. `data_out` is the internal bus while the R/W pin is low,
---! and all ones otherwise.
+--! @ref mos_6502. `data_out` is the internal bus while the chip writes (`RD`
+--! low), and all ones otherwise.
 --!
 --! **Pins.** The real 2A03 has no `RDY` or `SYNC` pin: the DMA controllers
 --! drive the CPU's `RDY`, and its `SYNC` isn't connected. `sync_SYNC` is kept
 --! for testbenches, and is only high while the CPU owns the address pins.
---! During reset the real chip floats the address, R/W and I/O pins, which
---! this entity keeps driving.
+--!
+--! The real chip floats some pins: the address, R/W, `OUT0`-`OUT2`, `/IN0`
+--! and `/IN1` pins during reset (@ref Ricoh_2A03_Signal_RES), and the data
+--! pins whenever it isn't writing. The design has no `'Z'` (see the 6502's
+--! buses), so those pins' ports keep their values, and `output_enable_pins`
+--! and `output_enable_data` say whether the chip drives them. Whatever the
+--! pins connect to has to keep what they last held while they float, like
+--! the board's traces do. The CPU keeps running during reset, and reads it.
 entity ricoh_2a03 is
     port (
         --! @ref metaclock
@@ -69,9 +80,12 @@ entity ricoh_2a03 is
         address: out std_ulogic_vector(15 downto 0);
         --! The data pins, D0-D7, as driven by memory
         data_in: in std_ulogic_vector(7 downto 0);
-        --! The data pins, D0-D7, as driven by the 2A03. All ones unless the
-        --! R/W pin is low.
+        --! The data pins, D0-D7, as driven by the 2A03. All ones unless
+        --! `output_enable_data` is high.
         data_out: out std_ulogic_vector(7 downto 0);
+        --! High while the 2A03 drives the data pins: while it writes (`RD`
+        --! low). They float otherwise.
+        output_enable_data: out std_ulogic;
         --! The R/W pin: low while the CPU or the sprite DMA writes
         read_not_write_R_NOT_W: out std_ulogic;
         --! The CPU's SYNC, while it owns the address pins. Not a pin on the
@@ -83,6 +97,10 @@ entity ricoh_2a03 is
         in0_pin_n_IN0: out std_ulogic;
         --! The `/IN1` pin: low while reading `$4017`
         in1_pin_n_IN1: out std_ulogic;
+        --! High while the 2A03 drives the address, R/W, `OUT0`-`OUT2`,
+        --! `/IN0` and `/IN1` pins. They float during reset
+        --! (@ref Ricoh_2A03_Signal_RES), though their ports keep their values.
+        output_enable_pins: out std_ulogic;
         --! Square 0's output (`SQA`, to the `AUX A` DAC)
         output_SQA: out std_ulogic_vector(3 downto 0);
         --! Square 1's output (`SQB`, to the `AUX A` DAC)
@@ -246,6 +264,7 @@ architecture rtl of ricoh_2a03 is
             debug_lock_LOCK: in std_ulogic;
             length_carry_LC: out std_ulogic;
             output_TRI: out std_ulogic_vector(3 downto 0);
+            bus_DB_out: out std_ulogic_vector(7 downto 0);
             metaclock: in std_ulogic
         );
     end component;
@@ -263,6 +282,7 @@ architecture rtl of ricoh_2a03 is
             debug_lock_LOCK: in std_ulogic;
             length_carry_LC: out std_ulogic;
             output_RND: out std_ulogic_vector(3 downto 0);
+            bus_DB_out: out std_ulogic_vector(7 downto 0);
             metaclock: in std_ulogic
         );
     end component;
@@ -445,7 +465,7 @@ architecture rtl of ricoh_2a03 is
     signal frame_DB: std_ulogic_vector(7 downto 0);
     signal square0_length_DB, square1_length_DB: std_ulogic_vector(7 downto 0);
     signal triangle_length_DB, noise_length_DB: std_ulogic_vector(7 downto 0);
-    signal dmc_DB: std_ulogic_vector(7 downto 0);
+    signal triangle_DB, noise_DB, dmc_DB: std_ulogic_vector(7 downto 0);
     signal debug_DB: std_ulogic_vector(7 downto 0);
     --! The AND of every driver
     signal drivers_DB: std_ulogic_vector(7 downto 0);
@@ -682,6 +702,7 @@ begin
             debug_lock_LOCK => LOCK,
             length_carry_LC => TRI_LC,
             output_TRI => TRI,
+            bus_DB_out => triangle_DB,
             metaclock => metaclock
         );
 
@@ -699,6 +720,7 @@ begin
             debug_lock_LOCK => LOCK,
             length_carry_LC => RND_LC,
             output_RND => RND,
+            bus_DB_out => noise_DB,
             metaclock => metaclock
         );
 
@@ -809,7 +831,7 @@ begin
     pins_DB <= data_in when WR = '0' else (others => '1');
     drivers_DB <= cpu_DB and pins_DB and dma_buffer_DB and frame_DB
         and square0_length_DB and square1_length_DB and triangle_length_DB
-        and noise_length_DB and dmc_DB and debug_DB;
+        and noise_length_DB and triangle_DB and noise_DB and dmc_DB and debug_DB;
 
     -- While the pins are cut off during a read, only the register being read
     -- drives the bus: $4015 drives every bit but 5, $4018 and $4019 every
@@ -834,7 +856,10 @@ begin
     -- #region Pins
     address <= pin_address;
     data_out <= bus_DB when RD = '0' else (others => '1');
+    output_enable_data <= not RD;
     read_not_write_R_NOT_W <= RW;
+    -- Reset turns off both transistors that drive each of these pins
+    output_enable_pins <= not RES;
     sync_SYNC <= cpu_SYNC and not (SPR_CPU or SPR_PPU or DMCAB);
     output_SQA <= SQA;
     output_SQB <= SQB;

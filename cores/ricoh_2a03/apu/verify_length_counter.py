@@ -108,3 +108,14 @@ async def test_status_read(dut: "DUT"):
     dut.read_R4015.value = 0
     await clock.cycle()
     assert dut.bus_DB_out.value == 0xFF, "Drove the bus without a read"
+
+
+@cocotb.test()
+async def test_write_during_reset_pulls_bus_low(dut: "DUT"):
+    """Reset grounds the enable bit's input node, and writing $4015 joins it
+    to the channel's bit of the data bus, so a write during reset pulls that
+    bit low."""
+    clock = await setup(dut)
+    write = {"write_W4015": 1, "bus_DB_in": 0xFF}
+    assert await clock.drive_while(write | {"reset_RES": 1}) == 0xFE, "Didn't pull bit 0 low"
+    assert await clock.drive_while(write) == 0xFF, "Drove the bus outside reset"

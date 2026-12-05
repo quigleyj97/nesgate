@@ -140,8 +140,8 @@ async def test_steps_once_per_step(dut: "DUT"):
 
 
 @cocotb.test()
-async def test_load_beats_clear_beats_step(dut: "DUT"):
-    """Load beats clear, which beats step."""
+async def test_clear_beats_load_beats_step(dut: "DUT"):
+    """Clear beats load, which beats step."""
     await setup(dut)
     await load(dut, 4)
     await pulse(dut, "clock")
@@ -150,9 +150,9 @@ async def test_load_beats_clear_beats_step(dut: "DUT"):
     dut.clear.value = 1
     dut.step.value = 1
     await Timer(PHASE_NS, unit="ns")
-    assert dut.value_out.value == 0x5A, "Load didn't win"
-    dut.load.value = 0
-    await Timer(PHASE_NS, unit="ns")
-    assert dut.value_out.value == 0, "Clear didn't beat step"
+    assert dut.value_out.value == 0, "Clear didn't win"
     dut.clear.value = 0
+    await Timer(PHASE_NS, unit="ns")
+    assert dut.value_out.value == 0x5A, "Load didn't beat step"
+    dut.load.value = 0
     dut.step.value = 0

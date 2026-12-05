@@ -14,7 +14,11 @@ the easiest way to check the real chip's behaviour.
 
 The `/RES` pin, inverted. It resets most of the APU's counters and flip-flops,
 as well as the CPU (@ref MOS_6502_Signal_RES). The channels' registers aren't
-reset. Visual 2A03: node 10057 `_res`.
+reset, though a counter that loads from one during reset clears it (see
+@ref apu_counter). It also turns off both of the transistors that drive each
+of the address, R/W, `OUT0`-`OUT2`, `/IN0` and `/IN1` pins, so they float
+while the CPU keeps running (see @ref ricoh_2a03). Visual 2A03: node 10057
+`_res`.
 
 ### `DBG` Test mode {#Ricoh_2A03_Signal_DBG}
 
@@ -27,7 +31,9 @@ low. Visual 2A03: node 10946 `dbg_en`.
 The bus the CPU's data pins, the 2A03's data pins and every register share.
 As in the 6502's datapath, each driver has its own signal, all ones when
 released, and the bus is their AND. Bits nothing drives keep what the bus last
-held, like the real bus's charge (see @ref ricoh_2a03). Visual 2A03: `_db0`-`_db7`.
+held, like the real bus's charge (see @ref ricoh_2a03). During reset, writes to
+`$400E`, `$4011`, `$4015` and `$401A` join the bus to register nodes that reset
+grounds, which pulls those bits low. Visual 2A03: `_db0`-`_db7`.
 
 ### `RDY` CPU ready {#Ricoh_2A03_Signal_RDY}
 

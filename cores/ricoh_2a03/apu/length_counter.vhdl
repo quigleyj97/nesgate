@@ -24,6 +24,10 @@ use ieee.std_logic_1164.all;
 --! channel. Reading `$4015` puts the flip-flop on the channel's bit of the
 --! data bus.
 --!
+--! Reset clears the enable bit by grounding its input node, and a write to
+--! `$4015` joins that node to the channel's bit of the data bus, so during
+--! reset the write pulls that bit low.
+--!
 --! The enable, carry and step latches open during ACLK1, so the control logic
 --! acts on the state from the last ACLK1. Every latch is sampled on the
 --! @ref metaclock while its enable is high.
@@ -60,7 +64,8 @@ entity length_counter is
         --! channel is disabled
         silenced_NO: out std_ulogic;
         --! Drives the channel's bit of @ref Ricoh_2A03_DB while reading
-        --! `$4015`, all ones (released) otherwise
+        --! `$4015`, and low while writing it during reset, all ones
+        --! (released) otherwise
         bus_DB_out: out std_ulogic_vector(7 downto 0);
         --! @ref metaclock
         metaclock: in std_ulogic
@@ -143,11 +148,13 @@ begin
     end process;
 
     silenced_NO <= not counting;
-    status: process(counting, read_R4015)
+    status: process(counting, read_R4015, write_W4015, reset_RES)
     begin
         bus_DB_out <= (others => '1');
         if read_R4015 = '1' then
             bus_DB_out(status_bit) <= counting;
+        elsif write_W4015 = '1' and reset_RES = '1' then
+            bus_DB_out(status_bit) <= '0';
         end if;
     end process;
 end architecture rtl;

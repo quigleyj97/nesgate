@@ -261,3 +261,18 @@ async def test_stall_length(dut: "DUT"):
     assert len(lengths) == 12, f"{len(lengths)} stalls for the first 12 fetches: {lengths}"
     assert set(lengths) <= {3, 4}, f"Stall lengths {lengths}"
     assert len(set(lengths)) == 2, f"Stalls were all {lengths[0]} cycles"
+
+
+@cocotb.test()
+async def test_write_during_reset_pulls_bus_low(dut: "DUT"):
+    """Reset grounds the output counter and the enable's input node, and
+    writing $4011 or $4015 joins them to the data bus, so a write during
+    reset pulls bits 6-1 or bit 4 low."""
+    bench = Bench(dut)
+    await bench.start()
+    clock = bench.clock
+    for strobe, expected in (("write_W4011", 0x81), ("write_W4015", 0xEF)):
+        write = {strobe: 1, "bus_DB_in": 0xFF}
+        driven = await clock.drive_while(write | {"reset_RES": 1})
+        assert driven == expected, f"{strobe} during reset drove {driven:#04x}, expected {expected:#04x}"
+        assert await clock.drive_while(write) == 0xFF, f"{strobe} drove the bus outside reset"
