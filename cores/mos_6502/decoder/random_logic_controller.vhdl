@@ -72,20 +72,15 @@ use ieee.std_logic_1164.all;
 --! the second one settles a metaclock later, as it would on the real chip
 --! while both latches are open.
 --!
---! The 2A03 is a 6502 with its decimal mode cut out. Five transistors are
---! reportedly missing from its masks, cutting the D flag off from the `DAA`
---! and `DSA` logic, so those are never asserted, though `SED`, `CLD`, `PHP` and
---! `PLP` still set, clear and push the D flag
---! (https://forums.nesdev.org/viewtopic.php?t=9813). Set `decimal_mode` to
---! `false` to make the same cut.
+--! The 2A03 is a 6502 with its decimal mode cut out
+--! (https://forums.nesdev.org/viewtopic.php?t=9813), but not here: its
+--! random logic is the 6502's, and still asserts `DAA` and `DSA` while the D
+--! flag is set. The five transistors missing from its masks are the ones
+--! those two lines switch in the ALU, so they go nowhere (see
+--! @ref mos_6502's `decimal_mode`).
 
 --! Random logic and dispatch, making every control command from the decoder
 entity random_logic_controller is
-    generic(
-        --! Whether the D flag turns on the BCD correction (@ref MOS6502_ALU_DAA,
-        --! @ref MOS6502_DSA). `false` cuts it off, as on the 2A03.
-        decimal_mode: boolean := true
-    );
     port(
         --! @ref MOS_6502_Phi1
         phi1: in std_ulogic;
@@ -508,9 +503,6 @@ architecture rtl of random_logic_controller is
 
     -- ALU control intermediate signals
     signal SBC0: std_ulogic;
-    --! The D flag as the `DAA` and `DSA` logic sees it: tied low when
-    --! `decimal_mode` is `false`, as on the 2A03
-    signal decimal_D: std_ulogic;
     --! Branch: carry-in and `NDB/ADD`, to fix up PCH
     signal BRX: std_ulogic;
     signal CSET: std_ulogic;
@@ -623,7 +615,6 @@ begin
     ---------------------------------------------------------------------------
 
     SBC0 <= X(51);
-    decimal_D <= decimal_flag_D_OUT when decimal_mode else '0';
     BRX <= X(49) or X(50) or (BR3 and BRFW);
     CSET <= (carry_flag_C_OUT and (cycle_T0 or rmw_cycle_T6)
         and (X(52) or X(53))) or X(54);
@@ -766,8 +757,8 @@ begin
                 zadd_latch <= ZERO_ADD;
                 op_latch1 <= (op_AND, op_EOR, op_OR, SR,
                     not (op_AND or op_EOR or op_OR or SR));
-                daa_latch1 <= X(52) and decimal_D and not SBC0;
-                dsa_latch1 <= decimal_D and SBC0;
+                daa_latch1 <= X(52) and decimal_flag_D_OUT and not SBC0;
+                dsa_latch1 <= decimal_flag_D_OUT and SBC0;
                 addsb06_latch <= ADD_SB06;
                 addsb7_latch <= ADD_SB06 and not ror_hold_SB7;
                 addadl_latch <= not NOADL and not PGX;

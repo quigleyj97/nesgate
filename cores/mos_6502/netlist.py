@@ -692,9 +692,7 @@ class NetlistComparison:
         cycle = self._cycle
         if self.trace and 0 <= cycle < len(self._expected):
             expected = self._expected[cycle].phase(phase)
-            self._traced.append(
-                (cycle, phase, [(_read(self._handles[name]), expected[name]) for name in self.trace])
-            )
+            self._traced.append((cycle, phase, [(self._value(name), expected[name]) for name in self.trace]))
         if self._compare_from <= cycle < len(self._expected) and (self._divergence is None or self.survey):
             self._compare_phase(cycle, phase)
         if self._half_cycle is not None:
@@ -714,13 +712,18 @@ class NetlistComparison:
         for probe in self._by_phase[phase]:
             if probe.retired and not retired:
                 continue
-            ours = _read(self._handles[probe.name])
+            ours = self._value(probe.name)
             if ours is not None:
                 ours &= probe.mask
             theirs = expected[probe.name]
             if ours != theirs:
                 differences.append((probe.name, ours, theirs))
         self._record(cycle, phase, differences)
+
+    def _value(self, name: str) -> int | None:
+        """The HDL's value of the probe `name`, or None if it isn't 0s and
+        1s. A chip whose pins the harness models overrides this for them."""
+        return _read(self._handles[name])
 
     def _record(self, cycle: int, phase: int, differences: list[tuple[str, int | None, int | None]]):
         if not differences:

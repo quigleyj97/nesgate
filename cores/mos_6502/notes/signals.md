@@ -158,9 +158,11 @@ adder's carry chain, only the decimal adjust adders after the adder hold
 register, so the @ref mos_6502_alu doesn't take it. Those adders aren't
 implemented yet.
 
-The 2A03 never asserts `DAA` or `DSA`: its masks cut the D flag off from
-them. `decimal_mode => false` on @ref mos_6502 (and
-@ref random_logic_controller) makes the same cut.
+The 2A03 still asserts `DAA` and `DSA`, but its masks are missing the five
+transistors they switch in the ALU, so they have no effect. Visual 2A03:
+nodes `dpc18_#DAA` and `dpc22_#DSA` gate nothing. `decimal_mode => false` on
+@ref mos_6502 makes the same cut, between the random logic's `DAA` and the
+ALU.
 
 ### `SUMS` - ALU Summation Enable {#MOS6502_ALU_SUMS}
 ### `ANDS` - ALU Logical AND Enable {#MOS6502_ALU_ANDS}

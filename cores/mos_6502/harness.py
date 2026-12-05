@@ -8,8 +8,8 @@ test can check the exact sequence of reads and writes a program makes.
 A cycle is a Phi1 phase followed by a Phi2 phase, each `METACLOCKS_PER_PHASE`
 metaclock cycles long. The CPU sets up the address, R/W and SYNC during Phi1,
 so they're sampled once Phi1 ends. On a read, memory drives the data pins for
-all of Phi2. On a write, the CPU drives them during Phi2, and memory stores
-the value at the end of it.
+all of Phi2. On a write, memory releases them (all ones), the CPU drives them
+during Phi2, and memory stores the value at the end of it.
 """
 
 from collections.abc import Callable, Iterable
@@ -142,8 +142,7 @@ class Mos6502Harness:
         address = self._resolve(dut.address.value, "address")
         is_read = bool(self._resolve(dut.read_not_write_R_NOT_W.value, "R/W"))
         sync = bool(self._resolve(dut.sync_SYNC.value, "SYNC"))
-        if is_read:
-            dut.data_in.value = self.memory[address]
+        dut.data_in.value = self.memory[address] if is_read else 0xFF
 
         # Phi2, sampling the data pins just before it ends
         dut.phi2.value = 1

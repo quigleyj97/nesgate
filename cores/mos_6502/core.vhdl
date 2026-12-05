@@ -34,9 +34,12 @@
 --! Phi2, writes included, and on the real chip a write puts the CPU's own value
 --! on the pins. The unofficial read-modify-write opcodes (e.g. `SLO`) rely on
 --! that: the latch picks up the modified value during the final write, and the
---! second operation (e.g. `ORA`) reads it from there. Since nothing guarantees
---! what `data_in` holds during a write, the CPU's latches read `data_out`
---! instead while R/W is low.
+--! second operation (e.g. `ORA`) reads it from there. While R/W is low the
+--! CPU's latches read the pins as the wired-AND of `data_out` and `data_in`,
+--! so whatever drives `data_in` has to release it (all ones) during a write,
+--! like any other bus driver here. Usually nothing else drives the pins then,
+--! but the 2A03 shares them with its registers, some of which pull bits low
+--! during reset.
 --!
 --! Not implemented yet:
 --!
@@ -45,7 +48,10 @@
 --!   goes nowhere.
 --!
 --! Set `decimal_mode` to `false` for a 2A03, which has its decimal mode cut
---! out (see @ref random_logic_controller).
+--! out. Its masks are missing the five transistors that `DAA` and `DSA` switch
+--! in the ALU (https://forums.nesdev.org/viewtopic.php?t=9813), so the random
+--! logic still asserts them while the D flag is set, but the ALU never sees
+--! them.
 
 library ieee;
 use ieee.std_logic_1164.all;
@@ -53,7 +59,7 @@ use ieee.std_logic_1164.all;
 entity mos_6502 is
     generic (
         --! Whether the D flag turns on the BCD correction. `true` for a stock
-        --! 6502, `false` for a 2A03, which has `DAA` and `DSA` cut off.
+        --! 6502, `false` for a 2A03, whose ALU has `DAA` and `DSA` cut off.
         decimal_mode: boolean := true
     );
     port (
@@ -195,9 +201,6 @@ architecture rtl of mos_6502 is
         );
     end component;
     component random_logic_controller is
-        generic(
-            decimal_mode: boolean := true
-        );
         port(
             phi1: in std_ulogic;
             phi2: in std_ulogic;
@@ -481,6 +484,8 @@ architecture rtl of mos_6502 is
     signal enable_SUMS: std_ulogic;
     signal carry_in_I_ADDC: std_ulogic;
     signal decimal_add_DAA: std_ulogic;
+    --! `DAA` as the ALU sees it: cut off on a 2A03 (`decimal_mode` false)
+    signal alu_decimal_add_DAA: std_ulogic;
     signal output_enable_ADD_SB_0_6: std_ulogic;
     signal output_enable_ADD_SB_7: std_ulogic;
     signal output_enable_ADD_ADL: std_ulogic;
@@ -660,9 +665,6 @@ begin
             metaclock => metaclock
         );
     RLC: random_logic_controller
-        generic map(
-            decimal_mode => decimal_mode
-        )
         port map(
             phi1 => phi1,
             phi2 => phi2,
@@ -758,6 +760,9 @@ begin
         );
     -- #endregion
 
+    -- The 2A03's masks lack the transistors DAA switches in the ALU
+    alu_decimal_add_DAA <= decimal_add_DAA when decimal_mode else '0';
+
     ALU: logic_core
         port map(
             adl_bus_in => bus_ADL,
@@ -770,7 +775,7 @@ begin
             control_adl_add => load_ADL_ADD,
             control_sb_add => load_SB_ADD,
             control_0_add => load_0_ADD,
-            control_daa => decimal_add_DAA,
+            control_daa => alu_decimal_add_DAA,
             control_i_addc => carry_in_I_ADDC,
             control_sums => enable_SUMS,
             control_ands => enable_ANDS,
@@ -868,7 +873,7 @@ begin
         );
 
     data_out <= cpu_data_out;
-    data_pins <= cpu_data_out when R_NOT_W = '0' else data_in;
+    data_pins <= cpu_data_out and data_in when R_NOT_W = '0' else data_in;
     read_not_write_R_NOT_W <= R_NOT_W;
     sync_SYNC <= T1;
 end architecture;

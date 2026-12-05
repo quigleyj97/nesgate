@@ -139,8 +139,9 @@ sort of redesign. So, on most production NESs, BCD support is in theory only 5
 transistors away. [1] This may have a minimal impact on emulation accuracy, but
 is part of the base 6502 and would be appropriate to implement in order to
 support other platforms like the C64. The `decimal_mode` generic of
-@ref random_logic_controller already makes the 2A03's cut, keeping `DAA` and
-`DSA` low.
+@ref mos_6502 already makes the 2A03's cut, keeping `DAA` from the ALU: the
+2A03's random logic still asserts `DAA` and `DSA`, but the transistors they
+switch in the ALU are missing.
 
 [1]: https://forums.nesdev.org/viewtopic.php?t=9813
 

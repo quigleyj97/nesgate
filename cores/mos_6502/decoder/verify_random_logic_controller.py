@@ -1,4 +1,3 @@
-import os
 from typing import TYPE_CHECKING, Any
 
 import cocotb
@@ -479,9 +478,8 @@ async def test_alu_operations(dut: "DUT"):
 @cocotb.test()
 async def test_carry_and_decimal(dut: "DUT"):
     """ADC adds the C flag as carry-in. With D set, ADC corrects with DAA and
-    SBC with DSA, unless decimal_mode is false (the 2A03's cut), which never
-    asserts either."""
-    decimal_mode = os.environ.get("GENERIC_decimal_mode", "true") == "true"
+    SBC with DSA. (The 2A03's random logic does the same: its decimal mode is
+    cut in the ALU.)"""
     await start(dut)
     for opcode, carry, decimal in (
         (0x69, 1, 0),
@@ -498,8 +496,8 @@ async def test_carry_and_decimal(dut: "DUT"):
         )
         phi1, _ = await cycle(dut, opcode, {"T1X"})
         assert phi1["carry_in_I_ADDC"] == carry, what
-        assert phi1["decimal_add_DAA"] == (decimal_mode and decimal and opcode == 0x69), what
-        assert phi1["decimal_subtract_DSA"] == (decimal_mode and decimal and opcode == 0xE9), what
+        assert phi1["decimal_add_DAA"] == (decimal and opcode == 0x69), what
+        assert phi1["decimal_subtract_DSA"] == (decimal and opcode == 0xE9), what
         # SBC adds the inverted operand
         assert phi1["load_NDB_ADD"] == (opcode == 0xE9), what
 

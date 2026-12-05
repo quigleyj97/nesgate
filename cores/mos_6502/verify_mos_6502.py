@@ -529,6 +529,45 @@ async def test_subroutines(dut: "DUT"):
 
 # endregion
 
+# region Decimal mode
+
+#: The build's `decimal_mode` generic. The `test` script runs
+#: `test_decimal_mode_cut` again with it false, as the 2A03 has it.
+DECIMAL_MODE = os.environ.get("GENERIC_decimal_mode", "true").lower() == "true"
+
+
+@cocotb.test()
+async def test_decimal_mode_cut(dut: "DUT"):
+    """ADC with D set asserts DAA. The ALU sees it, unless `decimal_mode` is
+    false: the 2A03's masks lack the transistors DAA switches in the ALU,
+    though its random logic still asserts it."""
+    cpu = await boot(dut, [
+        0xF8,               # 8000 SED
+        0x18,               # 8001 CLC
+        0xA9, 0x09,         # 8002 LDA #$09
+        0x69, 0x01,         # 8004 ADC #$01
+        0xD8,               # 8006 CLD
+        *jmp_self(0x8007),  # 8007 JMP *
+    ])
+    daa: list[int] = []
+    alu_daa: list[int] = []
+
+    def watch(_phase: int):
+        daa.append(int(dut.decimal_add_DAA.value))
+        alu_daa.append(int(dut.alu_decimal_add_DAA.value))
+
+    cpu.on_phase_end = watch
+    await run_to_end(cpu, 0x8007)
+    cpu.on_phase_end = None
+    assert any(daa), "ADC with D set didn't assert DAA"
+    if DECIMAL_MODE:
+        assert alu_daa == daa, "The ALU's DAA doesn't follow the random logic's"
+    else:
+        assert not any(alu_daa), "The ALU saw DAA with decimal mode cut"
+
+
+# endregion
+
 # region Interrupts
 
 
