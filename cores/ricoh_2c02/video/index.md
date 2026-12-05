@@ -5,7 +5,7 @@ pixels to the composite signal. @ref ricoh_2c02 wires them in this order:
 
 - @ref picture_multiplexer picks the dot's palette address: the background's
   colour, the sprite's, the colour on the EXT pins, or a direct colour from
-  the VRAM address. It also drives the EXT pins' colour in master mode.
+  the VRAM address. It also drives the EXT pins' colour in external color mode.
 - @ref sprite_zero_hit sets `$PPUSTATUS` bit 6 when sprite 0 overlaps the
   background.
 - @ref color_ram is the palette and the colour buffer: it looks the address

@@ -21,10 +21,9 @@ colour comes from the EXT pins (@ref Ricoh_2C02_Signal_EXT_IN).
 ### `EXT_OUT` EXT output colour {#Ricoh_2C02_Signal_EXT_OUT}
 
 `EXT0`-`EXT3 OUT`: the low four bits of the dot's colour, background or
-sprite, for the EXT pins in master mode. When both pixels are transparent,
-it's entry 0 of the background's palette. The die keeps it inverted
-(`/EXT0`-`/EXT3 OUT`), and the pads latch it during `/PCLK`. Visual 2C02:
-`/exp_out0`-`/exp_out3`.
+sprite, for the EXT pins in external color mode. When both pixels are transparent, it's entry 0 of the background's palette. The die keeps it 
+inverted (`/EXT0`-`/EXT3 OUT`), and the pads latch it during `/PCLK`. Visual 
+2C02: `/exp_out0`-`/exp_out3`.
 
 ### `STRIKE` Sprite 0 hit {#Ricoh_2C02_Signal_STRIKE}
 

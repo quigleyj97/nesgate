@@ -6,7 +6,7 @@ directly. Everything else runs on the pixel clock, `CLK` divided by four.
 
 ## CLK {#Ricoh_2C02_CLK}
 
-The master clock, split by the pad into `CLK` and `/CLK`. The phase shifter in
+The main clock, split by the pad into `CLK` and `/CLK`. The phase shifter in
 the @ref video_generator steps on both halves of it, so each colour phase is
 half a `CLK` cycle.
 

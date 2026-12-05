@@ -3,7 +3,7 @@
 The clocks, counters and decoders that time every dot, line and frame, and
 the VBlank interrupt:
 
-- @ref pixel_clock divides the master clock by four into PCLK and `/PCLK`
+- @ref pixel_clock divides the main clock by four into PCLK and `/PCLK`
   (see @ref Ricoh_2C02_PCLK).
 - @ref hv_counter, twice: the H counter counts the dots of a line (0-340),
   and the V counter the lines of a frame (0-261).
