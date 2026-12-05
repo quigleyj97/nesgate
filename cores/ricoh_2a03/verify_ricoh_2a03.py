@@ -322,7 +322,7 @@ async def test_no_debug_registers_without_dbg(dut: "DUT"):
 # cycle; the CPU core's control lines, buses and registers as the 6502's
 # netlist tests do; and the APU's clocks, strobes, registers, counters, LFSRs
 # and outputs, and the DMA controllers, every phase. They're skipped when
-# rustic6502 isn't on the PATH, or the netlist isn't there.
+# rustic6502 isn't on the PATH, or doesn't have the netlist built in.
 
 #: How many random setups each opcode runs with. Set NETLIST_SEEDS to run more.
 NETLIST_SEEDS = int(os.getenv("NETLIST_SEEDS", "2"))
@@ -330,7 +330,7 @@ NETLIST_SEEDS = int(os.getenv("NETLIST_SEEDS", "2"))
 #: NETLIST_PROGRAMS to run more.
 NETLIST_PROGRAMS = int(os.getenv("NETLIST_PROGRAMS", "8"))
 NO_NETLIST = not netlist.available()
-NO_NETLIST_REASON = f"rustic6502 isn't on the PATH, or there's no netlist at {netlist.NETLIST}"
+NO_NETLIST_REASON = f"rustic6502 isn't on the PATH, or has no built-in {netlist.NETLIST!r} netlist"
 
 
 def assert_no_divergence(failures: list[str], runs: int):

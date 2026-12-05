@@ -8,7 +8,7 @@ NESgate is a VHDL implementation of the NES, targeting the ULX3S (ECP5-85k) FPGA
 
 ## Toolchain and commands
 
-You need OSS CAD Suite (GHDL, Yosys, nextpnr-ecp5, ecppack). Use the release pinned in `.github/actions/setup-oss-cad-suite/action.yml` (shared by the CI workflows). You also need Python 3.12 with pipenv. The netlist conformance tests (the CPU's and the 2A03's) also need [rustic6502](https://github.com/quigleyj97/rustic6502) on PATH, and are skipped without it. The 2A03's also need its Visual 2A03 netlist, which they look for at `../rustic6502/netlists/ricoh_2a03.netlist` next to this repository, or wherever `RICOH_2A03_NETLIST` points. `mise.toml` sets `PIPENV_IGNORE_VIRTUALENVS=1`, which is needed on macOS because the suite's `environment` script hijacks `VIRTUAL_ENV`.
+You need OSS CAD Suite (GHDL, Yosys, nextpnr-ecp5, ecppack). Use the release pinned in `.github/actions/setup-oss-cad-suite/action.yml` (shared by the CI workflows). You also need Python 3.12 with pipenv. The netlist conformance tests (the CPU's and the 2A03's) also need [rustic6502](https://github.com/quigleyj97/rustic6502) on PATH, and are skipped without it. The 2A03's use the Visual 2A03 netlist built into rustic6502 (`2a03`; `rustic6502 netlists` lists them). `mise.toml` sets `PIPENV_IGNORE_VIRTUALENVS=1`, which is needed on macOS because the suite's `environment` script hijacks `VIRTUAL_ENV`.
 
 ```
 source /path/to/oss-cad-suite/environment

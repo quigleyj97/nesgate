@@ -58,11 +58,9 @@ cycles' SYNC is the CPU's while it owns the address pins. Its decimal mode is
 cut, so `check_program` compares ADC and SBC with D set like any other
 opcode.
 
-The netlist is `../rustic6502/netlists/ricoh_2a03.netlist` next to this
-repository, or the file `RICOH_2A03_NETLIST` names.
+The netlist is the Visual 2A03 one built into rustic6502 (`2a03`).
 """
 
-import os
 import random
 import subprocess
 import tempfile
@@ -95,16 +93,17 @@ from cores.ricoh_2a03.harness import HALVES_PER_PHASE, Ricoh2A03Harness
 if TYPE_CHECKING:
     from ricoh_2a03 import Ricoh2a03 as DUT
 
-#: The Visual 2A03 netlist, for rustic6502
-NETLIST = Path(
-    os.getenv("RICOH_2A03_NETLIST")
-    or Path(__file__).resolve().parents[3] / "rustic6502" / "netlists" / "ricoh_2a03.netlist"
-)
+#: The Visual 2A03 netlist's name among rustic6502's built-in netlists
+NETLIST = "2a03"
 
 
 def available() -> bool:
-    """Whether rustic6502 is on the PATH, and the netlist is there."""
-    return mos_6502_netlist.available() and NETLIST.is_file()
+    """Whether rustic6502 is on the PATH, and has the netlist built in."""
+    if not mos_6502_netlist.available():
+        return False
+    result = subprocess.run(["rustic6502", "netlists"], check=False, capture_output=True, text=True)
+    names = [line.split()[0] for line in result.stdout.splitlines() if line.strip()]
+    return result.returncode == 0 and NETLIST in names
 
 
 # region Signals
@@ -453,7 +452,7 @@ def run_clock_netlist(half_cycles: int, stimulus: Sequence[PinChange] = ()) -> l
     with tempfile.TemporaryDirectory() as tmp:
         trace = Path(tmp) / "trace.txt"
         command = [
-            "rustic6502", "run", "--netlist", str(NETLIST), "--clock-ratio", "1",
+            "rustic6502", "run", "--netlist", NETLIST, "--clock-ratio", "1",
             "--cycles", str(half_cycles // 2 + 1), "--trace-node", ",".join(CLOCK_NODES),
             "--trace-format", "table", "--trace-out", str(trace),
         ]  # fmt: skip
@@ -494,7 +493,7 @@ class Ricoh2A03Comparison(NetlistComparison):
     def __init__(self, cpu: Ricoh2A03Harness, probes: Sequence[Probe] = PROBES):
         """Compare `cpu` with the netlist on `probes` (by default, everything)
         as well as the pins."""
-        super().__init__(cpu, probes, PINS, str(NETLIST), SYNC)
+        super().__init__(cpu, probes, PINS, NETLIST, SYNC)
         dut = cpu.dut
         self._power_on = [
             (_power_on_name(probe), _handle(dut, probe.path), _handle(dut, strobe), probe.path)
