@@ -10,6 +10,9 @@ of the chip as well:
   and the pins, at the end of both phases.
 - `APU_PROBES`: every channel's registers, counters, LFSRs and flags, and the
   channel outputs, at the end of both phases.
+- The clock pins (`check_clock`): `CLK`, Phi1, Phi2 and `M2` every `CLK`
+  half-cycle, on a run of the netlist with a row per `CLK` toggle, since `M2`
+  changes in the middle of Phi1.
 
 The netlist names the APU's nodes after what they hold (`sq0_p` is square
 0's period register), and each probe pairs one with the VHDL signal that
@@ -61,8 +64,10 @@ repository, or the file `RICOH_2A03_NETLIST` names.
 
 import os
 import random
+import subprocess
+import tempfile
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -75,6 +80,7 @@ from cores.mos_6502.netlist import (
     CycleSample,
     Divergence,
     NetlistComparison,
+    NetlistError,
     PinChange,
     Probe,
     Setup,
@@ -84,7 +90,7 @@ from cores.mos_6502.netlist import (
     random_image,
     vector,
 )
-from cores.ricoh_2a03.harness import Ricoh2A03Harness
+from cores.ricoh_2a03.harness import HALVES_PER_PHASE, Ricoh2A03Harness
 
 if TYPE_CHECKING:
     from ricoh_2a03 import Ricoh2a03 as DUT
@@ -415,6 +421,65 @@ IRQ_HANDLER = [
 
 # endregion
 
+# region Clock pins
+
+#: The nodes `run_clock_netlist` traces: `CLK`, the CPU core's Phi1 and Phi2
+#: outputs (which the rest of the chip runs on), the `M2` pad (which the
+#: netlist names `phi2`), and the gates of its driver's pull-up and pull-down,
+#: which are both low while it floats
+CLOCK_NODES = ["clk_in", "clk1out", "clk2out", "phi2", "10803", "10811"]
+
+
+@dataclass(frozen=True)
+class ClockSample:
+    """The clock pins at the end of a `CLK` half-cycle."""
+
+    clk: int
+    phi1: int
+    phi2: int
+    #: The `M2` pin as the board sees it: while it floats, its last level
+    m2: int
+    m2_driven: int
+
+    def __str__(self) -> str:
+        return f"CLK {self.clk} Phi1 {self.phi1} Phi2 {self.phi2} M2 {self.m2}{'' if self.m2_driven else ' (floating)'}"
+
+
+def run_clock_netlist(half_cycles: int, stimulus: Sequence[PinChange] = ()) -> list[ClockSample]:
+    """Run the netlist for `half_cycles` half-cycles of `CLK`, one per row of
+    the trace (rustic6502's `--clock-ratio 1`), while `stimulus` drives its
+    pins, and sample the clock pins after each. The stimulus counts in `CLK`
+    half-cycles too, and memory is all zeros: the CPU runs BRKs."""
+    with tempfile.TemporaryDirectory() as tmp:
+        trace = Path(tmp) / "trace.txt"
+        command = [
+            "rustic6502", "run", "--netlist", str(NETLIST), "--clock-ratio", "1",
+            "--cycles", str(half_cycles // 2 + 1), "--trace-node", ",".join(CLOCK_NODES),
+            "--trace-format", "table", "--trace-out", str(trace),
+        ]  # fmt: skip
+        if stimulus:
+            vcd = Path(tmp) / "stimulus.vcd"
+            vcd.write_text(mos_6502_netlist.stimulus_vcd(stimulus))
+            command += ["--stimulus", str(vcd)]
+        result = subprocess.run(command, check=False, capture_output=True, text=True)
+        if result.returncode != 0:
+            raise NetlistError(f"rustic6502 failed:\n{result.stderr}")
+        lines = trace.read_text().splitlines()
+    names = lines[0].lstrip("# ").split()[1:]
+    columns = [names.index(node if not node.isdigit() else f"n{node}") for node in CLOCK_NODES]
+    samples = []
+    m2 = 0
+    for row in lines[1 : half_cycles + 1]:
+        values = row.split()[1:]
+        clk, clk1out, clk2out, pad, pull_up, pull_down = (int(values[i]) for i in columns)
+        driven = pull_up | pull_down
+        m2 = pad if driven else m2
+        samples.append(ClockSample(clk, clk1out, clk2out, m2, driven))
+    return samples
+
+
+# endregion
+
 
 class Ricoh2A03Comparison(NetlistComparison):
     """Runs programs on the 2A03 and on its netlist, and compares them.
@@ -593,6 +658,61 @@ class Ricoh2A03Comparison(NetlistComparison):
         return super()._value(name)
 
     # region Checks
+
+    async def check_clock(self, seed: int, cycles: int, pulses: int = 6) -> str | None:
+        """Compare the clock pins with the netlist's, every `CLK` half-cycle,
+        for `cycles` CPU cycles, while /RES goes low `pulses` times, for a
+        random time from a random half-cycle: Phi1 and Phi2 divide `CLK` by
+        12, and `M2` has the same duty cycle, and floats during reset at the
+        same level. (The netlist can't drive DBG, so only a retail 2A03's
+        `M2` is compared.)
+
+        The netlist's divider powers up in a different state, so its
+        half-cycles are matched up with the HDL's from the first fall of
+        Phi0 (the start of a Phi1)."""
+        rng = random.Random(seed)
+        half_cycles = 2 * HALVES_PER_PHASE * cycles
+        lead_in = 4 * HALVES_PER_PHASE
+        spacing = (half_cycles - lead_in) // pulses
+        stimulus: list[PinChange] = []
+        for pulse in range(pulses):
+            start = lead_in + pulse * spacing + rng.randrange(spacing // 2)
+            stimulus += [PinChange(start, "res", 0), PinChange(start + rng.randrange(1, spacing // 2), "res", 1)]
+        netlist = run_clock_netlist(lead_in + half_cycles, stimulus)
+        first = next(i for i in range(1, len(netlist)) if netlist[i - 1].phi2 == 1 and netlist[i].phi2 == 0)
+        if first >= lead_in:
+            raise NetlistError(f"The netlist's first Phi1 starts at CLK half-cycle {first}, after the stimulus")
+        changes = {change.half_cycle - first: change for change in stimulus}
+
+        # The harness is a CLK half-cycle into a Phi1
+        cpu = self._harness
+        dut = cpu.chip
+        cpu.release_pins()
+        board_m2 = int(dut.clock_M2.value)
+        ours: list[ClockSample] = []
+        for half_cycle in range(half_cycles):
+            if half_cycle:
+                if half_cycle in changes:
+                    change = changes[half_cycle]
+                    self._pins[change.pin].value = change.level
+                await cpu.clk_halves(1)
+            driven = int(dut.output_enable_M2.value)
+            board_m2 = int(dut.clock_M2.value) if driven else board_m2
+            ours.append(ClockSample(int(dut.clock_CLK.value), int(dut.phi1.value), int(dut.phi2.value), board_m2, driven))
+        cpu.release_pins()
+        # Finish the cycle, so the harness is at the start of the next Phi1
+        await cpu.clk_halves(1)
+
+        for half_cycle, (sample, expected) in enumerate(zip(ours, netlist[first:], strict=False)):
+            if sample != expected:
+                context = range(max(0, half_cycle - 6), min(len(ours), half_cycle + 3))
+                rows = "\n".join(
+                    f"  {'!!' if ours[i] != netlist[first + i] else '  '} {i:4}: {ours[i]}, netlist {netlist[first + i]}"
+                    for i in context
+                )
+                resets = ", ".join(f"res={c.level} at {c.half_cycle - first}" for c in stimulus)
+                return f"Diverged at CLK half-cycle {half_cycle} (seed {seed}, {resets}):\n{rows}"
+        return None
 
     async def check_apu(self, seed: int, cycles: int, writes: int = 24) -> str | None:
         """Write random values to every register, then run random reads and

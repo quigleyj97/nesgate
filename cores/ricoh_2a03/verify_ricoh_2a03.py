@@ -361,6 +361,18 @@ async def check_runs(
     assert_no_divergence(failures, count)
 
 
+@cocotb.skipif(NO_NETLIST, reason=NO_NETLIST_REASON)
+@cocotb.test()
+async def test_netlist_clock(dut: "DUT"):
+    """The clock pins match the netlist's every `CLK` half-cycle, while /RES
+    goes low now and then: Phi1 and Phi2 divide `CLK` by 12, and `M2` is high
+    for the same 15 half-cycles of every 24, and floats during reset at the
+    same level."""
+    await check_runs(dut, (
+        lambda comparison, seed=seed: comparison.check_clock(seed, cycles=200) for seed in range(NETLIST_PROGRAMS)
+    ), [])
+
+
 # The opcode, program and stimulus tests run the CPU core as the 6502's do,
 # with the APU quiet, and compare the core and what connects it to the rest of
 # the chip (`netlist.CORE_PROBES`).

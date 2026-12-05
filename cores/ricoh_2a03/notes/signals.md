@@ -16,15 +16,17 @@ The `/RES` pin, inverted. It resets most of the APU's counters and flip-flops,
 as well as the CPU (@ref MOS_6502_Signal_RES). The channels' registers aren't
 reset, though a counter that loads from one during reset clears it (see
 @ref apu_counter). It also turns off both of the transistors that drive each
-of the address, R/W, `OUT0`-`OUT2`, `/IN0` and `/IN1` pins, so they float
-while the CPU keeps running (see @ref ricoh_2a03). Visual 2A03: node 10057
-`_res`.
+of the address, R/W, `OUT0`-`OUT2`, `/IN0` and `/IN1` pins, and the `M2` pin
+unless @ref Ricoh_2A03_Signal_DBG is high, so they float while the CPU keeps
+running (see @ref ricoh_2a03). It doesn't stop the @ref cpu_clock. Visual
+2A03: node 10057 `_res`.
 
 ### `DBG` Test mode {#Ricoh_2A03_Signal_DBG}
 
 The DBG pin. While it's high, the @ref register_decoder decodes the test mode
-registers at `$4018`-`$401A` (see @ref debug_registers). Retail consoles tie it
-low. Visual 2A03: node 10946 `dbg_en`.
+registers at `$4018`-`$401A` (see @ref debug_registers), and the `M2` pin
+keeps running during reset (see @ref cpu_clock). Retail consoles tie it low.
+Visual 2A03: node 10946 `dbg_en`.
 
 ### `DB` Internal data bus {#Ricoh_2A03_DB}
 
@@ -49,6 +51,20 @@ The frame interrupt ORed with @ref Ricoh_2A03_Signal_DMCINT, from the
 Visual 2A03: node 10775 `irq_internal`.
 
 ## Clocks
+
+### `CLK` Master clock {#Ricoh_2A03_Signal_CLK}
+
+The `CLK` pin: 21.477272 MHz on NTSC consoles. The @ref cpu_clock divides it
+by twelve into Phi1 and Phi2 (see @ref Ricoh_2A03_clocks). Visual 2A03: node
+11669 `clk_in`.
+
+### `M2` CPU clock pin {#Ricoh_2A03_Signal_M2}
+
+The CPU clock, for the rest of the board: Phi2, made high a `CLK` cycle and a
+half early, so it's high for 7.5 of the CPU cycle's 12 `CLK` cycles, and a
+cycle starts as it falls. It floats during reset (@ref Ricoh_2A03_Signal_RES)
+unless @ref Ricoh_2A03_Signal_DBG is high. See @ref cpu_clock. Visual 2A03:
+node 10743, which the netlist names `phi2`.
 
 ### `ACLK1` APU clock, first phase {#Ricoh_2A03_Signal_ACLK1}
 

@@ -33,6 +33,7 @@ MOS_6502=(
 
 # The 2A03's own sources, in the order they're analyzed
 RICOH_2A03=(
+    ./cores/ricoh_2a03/cpu_clock.vhdl
     ./cores/ricoh_2a03/apu/apu_counter.vhdl
     ./cores/ricoh_2a03/apu/aclk_generator.vhdl
     ./cores/ricoh_2a03/apu/frame_counter.vhdl
@@ -53,6 +54,9 @@ RICOH_2A03=(
 )
 
 pushd $1
+# The CPU clock
+python -m util.run_cocotb cpu_clock cores.ricoh_2a03.verify_cpu_clock ./cores/ricoh_2a03/cpu_clock.vhdl
+
 # The APU
 python -m util.run_cocotb apu_counter cores.ricoh_2a03.apu.verify_apu_counter ./cores/ricoh_2a03/apu/apu_counter.vhdl
 python -m util.run_cocotb aclk_generator cores.ricoh_2a03.apu.verify_aclk_generator ./cores/ricoh_2a03/apu/aclk_generator.vhdl

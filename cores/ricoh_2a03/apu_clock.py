@@ -1,11 +1,13 @@
 """Drives the CPU and APU clocks for the 2A03's entity testbenches.
 
 A CPU cycle is a Phi1 phase followed by a Phi2 phase, each
-`METACLOCKS_PER_PHASE` metaclock cycles long, as in the 6502's harness. An APU
+`METACLOCKS_PER_PHASE` metaclock cycles long, as in the 6502's harness. On the
+chip, the `cpu_clock` makes them from the `CLK` pin, six `CLK` cycles each, but
+no entity under it takes `CLK`, so this drives the phases directly. An APU
 cycle is two CPU cycles: ACLK1 is high during the Phi1 of the first, and ACLK2
 during the Phi1 of the second (see `aclk_generator.vhdl`). This driver plays
-the part of the `aclk_generator`, so a test can check an entity against the
-clocks it's documented to see, cycle by cycle.
+the part of the `cpu_clock` and the `aclk_generator`, so a test can check an
+entity against the clocks it's documented to see, cycle by cycle.
 
 It drives whichever of `phi1`, `phi2`, `aclk1` and `aclk2` the entity has.
 Signals passed to `cycle()` are set for one phase and cleared afterwards, which

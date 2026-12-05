@@ -3,7 +3,8 @@
 This core implements the Ricoh 2A03, the CPU of the NES and Famicom. It's a
 @ref mos_6502 with its decimal mode cut out of the masks, so @ref ricoh_2a03
 instantiates the 6502 with `decimal_mode` set to `false` and passes its pins
-straight through.
+straight through. Unlike the bare 6502, it takes the main clock, `CLK`, and
+divides it into the CPU's phases itself (@ref cpu_clock).
 
 ## Subpages
 
@@ -16,6 +17,7 @@ The 2A03 consists of several subunits beyond embedding the 6502 core, including
 the APU, DMA controller, and a test region.
 
 - [x] @ref ricoh_2a03
+  - [x] @ref cpu_clock
   - [x] @subpage Ricoh2A03_APU
     - [x] @ref aclk_generator
     - [x] @ref apu_counter

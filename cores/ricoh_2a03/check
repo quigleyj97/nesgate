@@ -6,6 +6,7 @@
 set -e
 
 ENTITIES=(
+    cpu_clock
     apu_counter
     aclk_generator
     frame_counter

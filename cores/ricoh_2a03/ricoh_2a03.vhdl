@@ -7,8 +7,9 @@ use ieee.std_logic_1164.all;
 --! masks, plus the APU, a sprite DMA controller and some I/O ports, all on
 --! the 6502's data bus. This entity wires them together:
 --!
---! - The @ref aclk_generator divides the CPU's clocks into the APU's
---!   (@ref Ricoh_2A03_clocks).
+--! - The @ref cpu_clock divides the `CLK` pin by twelve into the CPU's
+--!   Phi1 and Phi2, and drives the `M2` pin. The @ref aclk_generator divides
+--!   those into the APU's clocks (@ref Ricoh_2A03_clocks).
 --! - The @ref register_decoder turns reads and writes of `$4000`-`$401F`
 --!   into strobes for the rest.
 --! - The @ref frame_counter clocks the channels' envelopes, sweeps and
@@ -24,10 +25,9 @@ use ieee.std_logic_1164.all;
 --! - The @ref io_ports drive the `OUT0`-`OUT2` and `/IN0`-`/IN1` pins, and
 --!   the @ref debug_registers add the test mode registers when DBG is high.
 --!
---! **Clocks.** Like @ref mos_6502, Phi1 and Phi2 come from outside along
---! with the @ref metaclock, rather than from the real chip's divider of its
---! `CLK` pin, so this entity has no `CLK` or `M2` pin. Each phase must last at
---! least three metaclock cycles.
+--! **Clocks.** Like the real chip, this entity takes the master clock on its
+--! `CLK` pin, along with the @ref metaclock, and makes every other clock from
+--! it. Each half of `CLK` must last at least one metaclock cycle.
 --!
 --! **Data bus.** The internal data bus (@ref Ricoh_2A03_DB) connects the
 --! CPU, the data pins and every register. Each of them drives its own signal,
@@ -52,20 +52,19 @@ use ieee.std_logic_1164.all;
 --! for testbenches, and is only high while the CPU owns the address pins.
 --!
 --! The real chip floats some pins: the address, R/W, `OUT0`-`OUT2`, `/IN0`
---! and `/IN1` pins during reset (@ref Ricoh_2A03_Signal_RES), and the data
---! pins whenever it isn't writing. The design has no `'Z'` (see the 6502's
---! buses), so those pins' ports keep their values, and `output_enable_pins`
---! and `output_enable_data` say whether the chip drives them. Whatever the
---! pins connect to has to keep what they last held while they float, like
---! the board's traces do. The CPU keeps running during reset, and reads it.
+--! and `/IN1` pins during reset (@ref Ricoh_2A03_Signal_RES), `M2` during
+--! reset unless DBG is high, and the data pins whenever it isn't writing. The
+--! design has no `'Z'` (see the 6502's buses), so those pins' ports keep
+--! their values, and `output_enable_pins`, `output_enable_M2` and
+--! `output_enable_data` say whether the chip drives them. Whatever the pins
+--! connect to has to keep what they last held while they float, like the
+--! board's traces do. The CPU keeps running during reset, and reads it.
 entity ricoh_2a03 is
     port (
         --! @ref metaclock
         metaclock: in std_ulogic;
-        --! @ref MOS_6502_Phi1
-        phi1: in std_ulogic;
-        --! @ref MOS_6502_Phi2
-        phi2: in std_ulogic;
+        --! The `CLK` pin, the master clock (@ref Ricoh_2A03_Signal_CLK)
+        clock_CLK: in std_ulogic;
         --! @ref MOS_6502_Signal_RES (active-low pin)
         reset_pin_n_RES: in std_ulogic;
         --! @ref MOS_6502_Signal_IRQ (active-low pin), ORed with the APU's
@@ -76,6 +75,12 @@ entity ricoh_2a03 is
         --! @ref Ricoh_2A03_Signal_DBG, the test mode pin. Low on retail
         --! consoles.
         debug_pin_DBG: in std_ulogic;
+        --! The `M2` pin, the CPU clock for the rest of the board
+        --! (@ref Ricoh_2A03_Signal_M2). Keeps its value while it floats.
+        clock_M2: out std_ulogic;
+        --! High while the 2A03 drives the `M2` pin. It floats during reset,
+        --! unless DBG is high.
+        output_enable_M2: out std_ulogic;
         --! The address pins, A0-A15, from the @ref address_multiplexer
         address: out std_ulogic_vector(15 downto 0);
         --! The data pins, D0-D7, as driven by memory
@@ -116,6 +121,18 @@ end entity;
 
 architecture rtl of ricoh_2a03 is
     -- #region Components
+    component cpu_clock is
+        port(
+            clock_CLK: in std_ulogic;
+            reset_RES: in std_ulogic;
+            debug_DBG: in std_ulogic;
+            phi1: out std_ulogic;
+            phi2: out std_ulogic;
+            clock_M2: out std_ulogic;
+            output_enable_M2: out std_ulogic;
+            metaclock: in std_ulogic
+        );
+    end component;
     component mos_6502 is
         generic (
             decimal_mode: boolean := true
@@ -386,6 +403,7 @@ architecture rtl of ricoh_2a03 is
             metaclock: in std_ulogic
         );
     end component;
+    for clocks: cpu_clock use entity work.cpu_clock;
     for cpu: mos_6502 use entity work.mos_6502;
     for aclk: aclk_generator use entity work.aclk_generator;
     for regs: register_decoder use entity work.register_decoder;
@@ -404,6 +422,10 @@ architecture rtl of ricoh_2a03 is
     -- #endregion
 
     -- #region Clocks, reset and CPU
+    --! @ref MOS_6502_Phi1, from the @ref cpu_clock
+    signal phi1: std_ulogic;
+    --! @ref MOS_6502_Phi2, from the @ref cpu_clock
+    signal phi2: std_ulogic;
     --! @ref Ricoh_2A03_Signal_RES
     signal RES: std_ulogic;
     signal ACLK1: std_ulogic;
@@ -481,6 +503,18 @@ architecture rtl of ricoh_2a03 is
 begin
     RES <= not reset_pin_n_RES;
     cpu_n_IRQ <= irq_pin_n_IRQ and not INT;
+
+    clocks: cpu_clock
+        port map(
+            clock_CLK => clock_CLK,
+            reset_RES => RES,
+            debug_DBG => debug_pin_DBG,
+            phi1 => phi1,
+            phi2 => phi2,
+            clock_M2 => clock_M2,
+            output_enable_M2 => output_enable_M2,
+            metaclock => metaclock
+        );
 
     --! The 6502 core, with its decimal mode cut out to match the 2A03
     cpu: mos_6502

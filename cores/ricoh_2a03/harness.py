@@ -4,6 +4,8 @@ It's the 6502's harness (see `cores/mos_6502/harness.py`), which runs the chip
 one CPU cycle at a time against 64 KiB of memory and records every bus cycle,
 with the 2A03's differences:
 
+- It drives the `CLK` pin rather than Phi1 and Phi2, which the 2A03 divides
+  from it (see `Ricoh2A03Harness._phase`).
 - There's no RDY pin, since the DMA controllers drive the CPU's, and there's a
   DBG pin, held low (retail) unless a test sets `debug`.
 - After every cycle it records the channel outputs, so a test can check the
@@ -19,19 +21,24 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
-from cocotb.triggers import ClockCycles
+import cocotb
+from cocotb.clock import Clock
+from cocotb.triggers import FallingEdge, Timer
 
-from cores.mos_6502.harness import METACLOCKS_PER_PHASE, BusCycle, Mos6502Harness
+from cores.mos_6502.harness import BusCycle, CpuError, Mos6502Harness
 
 if TYPE_CHECKING:
     from ricoh_2a03 import Ricoh2a03 as DUT
 
-#: How many metaclock cycles each phase takes to settle after its clock edge
-#: (see `Ricoh2A03Harness._phase`). They come on top of the 6502 harness's
-#: `METACLOCKS_PER_PHASE`, which a change to a pin still gets: reset needs all
-#: of them to run through the frame counter's latches within a phase, which
-#: on the real chip are transparent.
-SETTLE_METACLOCKS = 1
+#: The metaclock's period, in ns. Each `CLK` half-cycle lasts one metaclock
+#: cycle, the shortest the 2A03 allows, so on an FPGA the metaclock would run
+#: at twice the master clock.
+METACLOCK_PERIOD = 2
+#: `CLK` half-cycles in each of Phi1 and Phi2: the 2A03 divides `CLK` by 12
+HALVES_PER_PHASE = 12
+#: How many `CLK` half-cycles into a phase the chip has settled (see
+#: `Ricoh2A03Harness._phase`)
+SETTLE_HALVES = 1
 
 
 @dataclass(frozen=True)
@@ -83,6 +90,40 @@ class Ricoh2A03Harness(Mos6502Harness):
         #: Called as each phase settles, with the phase (1 or 2), so that a
         #: test can change the input pins (see `_phase`)
         self.on_phase_settled: Callable[[int], None] | None = None
+        #: The level the harness last drove `CLK` to
+        self._clk = 0
+        self._half_cycle = Timer(METACLOCK_PERIOD, unit="ns")
+
+    async def start(self):
+        """Start the metaclock, with every pin idle, and run `CLK` until a CPU
+        cycle starts, as the board sees it: M2 falls. The 2A03 can power up
+        anywhere in its cycle, and carries on from where the last test left
+        it. This leaves the harness a `CLK` half-cycle into Phi1, where each
+        `cycle()` starts (see `_phase`)."""
+        dut = self.chip
+        self._idle_pins()
+        level = dut.clock_CLK.value
+        self._clk = int(level) if level.is_resolvable else 0
+        dut.clock_CLK.value = self._clk
+        cocotb.start_soon(Clock(dut.metaclock, METACLOCK_PERIOD, unit="ns").start())
+        # CLK changes on the metaclock's falling edge, half a cycle away from
+        # the rising edge that samples it
+        await FallingEdge(dut.metaclock)
+        m2 = None
+        for _ in range(4 * HALVES_PER_PHASE):
+            await self.clk_halves(1)
+            previous, m2 = m2, int(dut.clock_M2.value)
+            if previous == 1 and m2 == 0:
+                return
+        raise CpuError("M2 never fell")
+
+    async def clk_halves(self, count: int):
+        """Run `count` half-cycles of `CLK`, each a metaclock cycle long."""
+        dut = self.chip
+        for _ in range(count):
+            self._clk ^= 1
+            dut.clock_CLK.value = self._clk
+            await self._half_cycle
 
     def _idle_pins(self):
         dut = self.chip
@@ -107,13 +148,13 @@ class Ricoh2A03Harness(Mos6502Harness):
         `cycle()`, which can hand back a cycle `run_until` held back without
         running a new one."""
         dut = self.chip
-        read = await self._phase(dut.phi1, 1)
-        dut.phi1.value = 0
+        read = await self._phase(1)
         sync = bool(self._resolve(dut.sync_SYNC.value, "SYNC"))
+        await self._next_phase()
         if read.read:
             dut.data_in.value = self.memory[read.address]
 
-        written = await self._phase(dut.phi2, 2)
+        written = await self._phase(2)
         if dut.output_enable_data.value == 1:
             data = self._resolve(dut.data_out.value, f"data written to {written.address:04X}")
         else:
@@ -128,34 +169,50 @@ class Ricoh2A03Harness(Mos6502Harness):
             dmc=int(dut.output_DMC.value),
         ))
         self.input_strobes.append((self.pins.in0, self.pins.in1))
-        dut.phi2.value = 0
+        await self._next_phase()
         return BusCycle(self.pins.address, self.pins.read, data, sync)
 
-    async def _phase(self, clock: Any, phase: int) -> BoardPins:
-        """Run Phi1 or Phi2 up to just before it falls, updating `pins`.
+    async def _phase(self, phase: int) -> BoardPins:
+        """Run Phi1 or Phi2 up to just before it ends, updating `pins`.
         Returns the pins as the phase settled.
 
-        The phase settles `SETTLE_METACLOCKS` into it, once the chip has set
-        its pins up after the clock edge. Then the pins are recorded, and
+        A phase is 12 `CLK` half-cycles, starting as `CLK` falls. The divider
+        changes Phi0 on the metaclock edge in the first, and the latches take
+        the new phase from the second on. So the harness's phases start once
+        the first has run (see `_next_phase`): a pin a test changes between
+        cycles reaches the latches along with the new phase, as with the
+        6502's harness. This runs the 11 other half-cycles.
+
+        The phase settles `SETTLE_HALVES` into it, once the latches have
+        taken it and set the pins up. Then the pins are recorded, and
         `on_phase_settled` can change the input pins, so that a change to
         /RES floats the pins only after the edge has driven them, as on the
-        netlist: rustic6502 applies its stimulus once the edge has settled.
-        If the chip drives the pins at the end of the phase, the board takes
-        them again, as `/RES` might have been released."""
+        netlist. rustic6502 runs the netlist's divider too, toggling `CLK` 12
+        times per phase, and its phases end on the toggle that changes Phi0,
+        so it applies a stimulus once that edge has settled, with the rest of
+        the phase to go.
+
+        The phase ends just before `CLK` falls, when the pins are recorded
+        again (the board takes them back if the chip drives them, as /RES
+        might have been released) and `on_phase_end` is called."""
         dut = self.chip
-        clock.value = 1
-        await ClockCycles(dut.metaclock, SETTLE_METACLOCKS, rising=False)
+        await self.clk_halves(SETTLE_HALVES)
         if dut.output_enable_pins.value == 1:
             self.pins = self._chip_pins()
         settled = self.pins
         if self.on_phase_settled is not None:
             self.on_phase_settled(phase)
-        await ClockCycles(dut.metaclock, METACLOCKS_PER_PHASE, rising=False)
+        await self.clk_halves(HALVES_PER_PHASE - SETTLE_HALVES - 1)
         if dut.output_enable_pins.value == 1:
             self.pins = self._chip_pins()
         if self.on_phase_end is not None:
             self.on_phase_end(phase)
         return settled
+
+    async def _next_phase(self):
+        """Run the first half-cycle of the next phase: `CLK` falls, and the
+        divider changes Phi0, though no latch has taken the new phase yet."""
+        await self.clk_halves(1)
 
     def _chip_pins(self) -> BoardPins:
         """The pins the chip drives now."""
