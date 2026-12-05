@@ -15,8 +15,8 @@ straight through.
 The 2A03 consists of several subunits beyond embedding the 6502 core, including
 the APU, DMA controller, and a test region.
 
-- [~] @ref ricoh_2a03
-  - [~] @subpage Ricoh2A03_APU
+- [x] @ref ricoh_2a03
+  - [x] @subpage Ricoh2A03_APU
     - [x] @ref aclk_generator
     - [x] @ref apu_counter
     - [x] @ref length_counter

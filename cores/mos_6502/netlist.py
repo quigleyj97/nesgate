@@ -14,11 +14,16 @@ control lines:
 - A, X, Y, S and P (`REGISTERS`) at the end of the cycle after each opcode
   fetch, once the previous instruction has retired.
 
-The netlist names its control lines after the same mnemonics as this core's
+Each of these is a `Probe`: some netlist nodes, and the signal they match. The
+netlist names its control lines after the same mnemonics as this core's
 signals (its `dpc6_SBS` is `SB/S`, `load_SB_S` here), so they compare one to
 one. A few aren't compared: the flags' load lines (`DB/P`, `IR5/C` and so on),
 which the netlist doesn't name, and the program counter's carries `PCLC` and
 `PCHC`, which aren't control lines (the address pins check the PC).
+
+A chip built around the 6502 reuses all of this with its own netlist, the
+CPU's probes under its instance label (`Probe.under`), and probes of its own:
+see `cores/ricoh_2a03/netlist.py`.
 
 `PinChange`s drive the input pins of both the same way, half-cycle by
 half-cycle, to compare interrupts, stalls and resets.
@@ -26,14 +31,21 @@ half-cycle, to compare interrupts, stalls and resets.
 rustic6502 is optional, so tests check `available()` first. It may not match
 the real chip on ANE (0x8B) and LXA (0xAB), whose results depend on analog
 effects, so those two opcodes aren't compared.
+
+Set NETLIST_SURVEY=1 to keep comparing after the first divergence, and list
+every signal that diverged anywhere in the run in the report. Set
+NETLIST_TRACE to a comma-separated list of probe names to list their values
+on both, phase by phase, in the report: from 16 cycles before the divergence,
+or from cycle NETLIST_TRACE_FROM.
 """
 
+import os
 import random
 import shutil
 import subprocess
 import tempfile
-from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -50,84 +62,147 @@ if TYPE_CHECKING:
 
 # region Signals
 
-#: Each control line in the netlist, and the signal in `mos_6502` it matches,
-#: with True for a netlist node that's active-low. The signals are all
-#: active-high.
-CONTROL_LINES: dict[str, tuple[str, bool]] = {
-    "dpc0_YSB": ("output_enable_Y_SB", False),
-    "dpc1_SBY": ("load_SB_Y", False),
-    "dpc2_XSB": ("output_enable_X_SB", False),
-    "dpc3_SBX": ("load_SB_X", False),
-    "dpc4_SSB": ("output_enable_S_SB", False),
-    "dpc5_SADL": ("output_enable_S_ADL", False),
-    "dpc6_SBS": ("load_SB_S", False),
-    "dpc7_SS": ("RLC.refresh_S_S", False),
-    "dpc8_nDBADD": ("load_NDB_ADD", False),
-    "dpc9_DBADD": ("load_DB_ADD", False),
-    "dpc10_ADLADD": ("load_ADL_ADD", False),
-    "dpc11_SBADD": ("load_SB_ADD", False),
-    "dpc12_0ADD": ("load_0_ADD", False),
-    "dpc13_ORS": ("enable_ORS", False),
-    "dpc14_SRS": ("enable_SRS", False),
-    "dpc15_ANDS": ("enable_ANDS", False),
-    "dpc16_EORS": ("enable_EORS", False),
-    "dpc17_SUMS": ("enable_SUMS", False),
-    "dpc18_#DAA": ("decimal_add_DAA", True),
-    "dpc19_ADDSB7": ("output_enable_ADD_SB_7", False),
-    "dpc20_ADDSB06": ("output_enable_ADD_SB_0_6", False),
-    "dpc21_ADDADL": ("output_enable_ADD_ADL", False),
-    "dpc22_#DSA": ("RLC.decimal_subtract_DSA", True),
-    "dpc23_SBAC": ("load_SB_AC", False),
-    "dpc24_ACSB": ("output_enable_AC_SB", False),
-    "dpc25_SBDB": ("connect_SB_DB", False),
-    "dpc26_ACDB": ("output_enable_AC_DB", False),
-    "dpc27_SBADH": ("connect_SB_ADH", False),
-    "dpc28_0ADH0": ("clear_0_ADH0", False),
-    "dpc29_0ADH17": ("clear_0_ADH_1_7", False),
-    "dpc30_ADHPCH": ("load_ADH_PCH", False),
-    "dpc31_PCHPCH": ("load_PCH_PCH", False),
-    "dpc32_PCHADH": ("output_enable_PCH_ADH", False),
-    "dpc33_PCHDB": ("output_enable_PCH_DB", False),
-    "dpc36_#IPC": ("increment_pc_I_PC", True),
-    "dpc37_PCLDB": ("output_enable_PCL_DB", False),
-    "dpc38_PCLADL": ("output_enable_PCL_ADL", False),
-    "dpc39_PCLPCL": ("load_PCL_PCL", False),
-    "dpc40_ADLPCL": ("load_ADL_PCL", False),
-    "dpc41_DL/ADL": ("output_enable_DL_ADL", False),
-    "dpc42_DL/ADH": ("output_enable_DL_ADH", False),
-    "dpc43_DL/DB": ("output_enable_DL_DB", False),
-    "dpc-1_ADL/ABL": ("load_ADL_ABL", False),
-    "dpc-2_ADH/ABH": ("load_ADH_ABH", False),
-    "0/ADL0": ("clear_0_ADL0", False),
-    "0/ADL1": ("clear_0_ADL1", False),
-    "0/ADL2": ("clear_0_ADL2", False),
-    "fetch": ("FETCH", False),
-}
 
-#: Each internal bus: the prefix of its nodes in the netlist (bit 0 is
-#: `<prefix>0`), and its signal in `mos_6502`
-BUSES: dict[str, tuple[str, str]] = {
-    "SB": ("sb", "bus_SB"),
-    "DB": ("idb", "bus_DB"),
-    "ADL": ("adl", "bus_ADL"),
-    "ADH": ("adh", "DP.databus_ADH"),
-}
+@dataclass(frozen=True)
+class Probe:
+    """A signal compared between the netlist and the HDL: some nodes of the
+    netlist, and the HDL signal they match."""
 
-#: Each register: the prefix of its nodes in the netlist, and its signal in
-#: `mos_6502`
-REGISTERS: dict[str, tuple[str, str]] = {
-    "A": ("a", "DP.ACC.register_data"),
-    "X": ("x", "DP.X_REG.register_data"),
-    "Y": ("y", "DP.Y_REG.register_data"),
-    "S": ("s", "DP.S_REG.register_value"),
-    "P": ("p", "DP.P_REG.register_data"),
-}
+    #: Its name in the netlist, for reports: a node's name, or the prefix its
+    #: nodes share
+    name: str
+    #: The HDL signal, as a dotted path from the toplevel through instance
+    #: labels
+    path: str
+    #: The netlist's nodes, bit 0 first: names, or numbers for unnamed nodes.
+    #: None for a bit the netlist has no node for, which isn't compared.
+    nodes: tuple[str | None, ...]
+    #: Whether the nodes are active-low. The HDL's signals are all
+    #: active-high.
+    active_low: bool = False
+    #: The phases it's compared at the end of
+    phases: tuple[int, ...] = (1, 2)
+    #: Whether it's only compared at the end of the cycle after an opcode
+    #: fetch, once the previous instruction has retired
+    retired: bool = False
+
+    @property
+    def mask(self) -> int:
+        """The bits of the HDL signal that are compared."""
+        return sum(1 << bit for bit, node in enumerate(self.nodes) if node is not None)
+
+    @property
+    def label(self) -> str:
+        return f"{self.path} ({self.name})"
+
+    def format(self, value: int | None) -> str:
+        if value is None:
+            return "X"
+        if len(self.nodes) == 1:
+            return str(value)
+        return f"{value:0{(len(self.nodes) + 3) // 4}X}"
+
+    def under(self, instance: str) -> "Probe":
+        """This probe, for an HDL toplevel that has this one's as `instance`."""
+        return replace(self, path=f"{instance}.{self.path}")
+
+
+def line(node: str, path: str, active_low: bool = False, phases: tuple[int, ...] = (1, 2)) -> Probe:
+    """A probe of one node."""
+    return Probe(node, path, (node,), active_low, phases)
+
+
+def vector(
+    prefix: str, width: int, path: str, active_low: bool = False, phases: tuple[int, ...] = (1, 2)
+) -> Probe:
+    """A probe of the nodes `<prefix>0` to `<prefix><width - 1>`."""
+    return Probe(prefix, path, tuple(f"{prefix}{i}" for i in range(width)), active_low, phases)
+
+
+#: Each control line in the netlist, and the signal in `mos_6502` it matches.
+#: The netlist's `#DAA`, `#DSA` and `#IPC` are active-low.
+CONTROL_LINES: list[Probe] = [
+    line("dpc0_YSB", "output_enable_Y_SB"),
+    line("dpc1_SBY", "load_SB_Y"),
+    line("dpc2_XSB", "output_enable_X_SB"),
+    line("dpc3_SBX", "load_SB_X"),
+    line("dpc4_SSB", "output_enable_S_SB"),
+    line("dpc5_SADL", "output_enable_S_ADL"),
+    line("dpc6_SBS", "load_SB_S"),
+    line("dpc7_SS", "RLC.refresh_S_S"),
+    line("dpc8_nDBADD", "load_NDB_ADD"),
+    line("dpc9_DBADD", "load_DB_ADD"),
+    line("dpc10_ADLADD", "load_ADL_ADD"),
+    line("dpc11_SBADD", "load_SB_ADD"),
+    line("dpc12_0ADD", "load_0_ADD"),
+    line("dpc13_ORS", "enable_ORS"),
+    line("dpc14_SRS", "enable_SRS"),
+    line("dpc15_ANDS", "enable_ANDS"),
+    line("dpc16_EORS", "enable_EORS"),
+    line("dpc17_SUMS", "enable_SUMS"),
+    line("dpc18_#DAA", "decimal_add_DAA", active_low=True),
+    line("dpc19_ADDSB7", "output_enable_ADD_SB_7"),
+    line("dpc20_ADDSB06", "output_enable_ADD_SB_0_6"),
+    line("dpc21_ADDADL", "output_enable_ADD_ADL"),
+    line("dpc22_#DSA", "RLC.decimal_subtract_DSA", active_low=True),
+    line("dpc23_SBAC", "load_SB_AC"),
+    line("dpc24_ACSB", "output_enable_AC_SB"),
+    line("dpc25_SBDB", "connect_SB_DB"),
+    line("dpc26_ACDB", "output_enable_AC_DB"),
+    line("dpc27_SBADH", "connect_SB_ADH"),
+    line("dpc28_0ADH0", "clear_0_ADH0"),
+    line("dpc29_0ADH17", "clear_0_ADH_1_7"),
+    line("dpc30_ADHPCH", "load_ADH_PCH"),
+    line("dpc31_PCHPCH", "load_PCH_PCH"),
+    line("dpc32_PCHADH", "output_enable_PCH_ADH"),
+    line("dpc33_PCHDB", "output_enable_PCH_DB"),
+    line("dpc36_#IPC", "increment_pc_I_PC", active_low=True),
+    line("dpc37_PCLDB", "output_enable_PCL_DB"),
+    line("dpc38_PCLADL", "output_enable_PCL_ADL"),
+    line("dpc39_PCLPCL", "load_PCL_PCL"),
+    line("dpc40_ADLPCL", "load_ADL_PCL"),
+    line("dpc41_DL/ADL", "output_enable_DL_ADL"),
+    line("dpc42_DL/ADH", "output_enable_DL_ADH"),
+    line("dpc43_DL/DB", "output_enable_DL_DB"),
+    # The 6502's netlist also calls these dpc-1 and dpc-2; the 2A03's doesn't
+    line("ADL/ABL", "load_ADL_ABL"),
+    line("ADH/ABH", "load_ADH_ABH"),
+    line("0/ADL0", "clear_0_ADL0"),
+    line("0/ADL1", "clear_0_ADL1"),
+    line("0/ADL2", "clear_0_ADL2"),
+    line("fetch", "FETCH"),
+]
+
+#: The internal buses, compared at the end of Phi1
+BUSES: list[Probe] = [
+    vector("sb", 8, "bus_SB", phases=(1,)),
+    vector("idb", 8, "bus_DB", phases=(1,)),
+    vector("adl", 8, "bus_ADL", phases=(1,)),
+    vector("adh", 8, "DP.databus_ADH", phases=(1,)),
+]
 
 #: The bits of P that are flags (N, V, D, I, Z and C). B and bit 5 only exist
 #: on the stack.
 P_FLAGS = (0, 1, 2, 3, 6, 7)
-P_MASK = sum(1 << bit for bit in P_FLAGS)
 D_FLAG = 0x08
+
+
+def _register(prefix: str, path: str, bits: Iterable[int] = range(8)) -> Probe:
+    nodes = tuple(f"{prefix}{i}" if i in bits else None for i in range(8))
+    return Probe(prefix, path, nodes, phases=(2,), retired=True)
+
+
+#: The registers, compared once each instruction retires
+REGISTERS: list[Probe] = [
+    _register("a", "DP.ACC.register_data"),
+    _register("x", "DP.X_REG.register_data"),
+    _register("y", "DP.Y_REG.register_data"),
+    _register("s", "DP.S_REG.register_value"),
+    _register("p", "DP.P_REG.register_data", P_FLAGS),
+]
+
+#: Everything compared inside the CPU
+CPU_PROBES: list[Probe] = CONTROL_LINES + BUSES + REGISTERS
 
 #: The opcode table, a row of 16 per high nibble
 _OPCODE_ROWS = (
@@ -163,18 +238,6 @@ DECIMAL_OPCODES = [op for op in range(0x100) if op & 0x61 == 0x61]
 def opcode_name(opcode: int) -> str:
     """e.g. `BB_LAS`, for naming parametrized tests."""
     return f"{opcode:02X}_{MNEMONICS[opcode]}"
-
-
-def _label(name: str) -> str:
-    if name in CONTROL_LINES:
-        return f"{CONTROL_LINES[name][0].split('.')[-1]} ({name})"
-    return name
-
-
-def _format(name: str, value: int | None) -> str:
-    if value is None:
-        return "X"
-    return str(value) if name in CONTROL_LINES else f"{value:02X}"
 
 
 # endregion
@@ -228,18 +291,46 @@ def stimulus_vcd(changes: Iterable[PinChange]) -> str:
 # region Sampling
 
 
+class _Phase(Mapping[str, int]):
+    """The end of one phase in the netlist's trace: each probe's value,
+    decoded from the nodes when it's looked up. (A long trace has too many
+    values to decode them all up front.)"""
+
+    __slots__ = ("_bits", "_columns")
+
+    def __init__(self, bits: str, columns: Mapping[str, tuple[tuple[tuple[int, int], ...], int]]):
+        #: Each node's level, one character per node
+        self._bits = bits
+        #: For each probe: (column, bit) for each of its nodes, and the bits
+        #: to invert
+        self._columns = columns
+
+    def __getitem__(self, name: str) -> int:
+        pairs, invert = self._columns[name]
+        bits = self._bits
+        value = 0
+        for column, bit in pairs:
+            if bits[column] == "1":
+                value |= 1 << bit
+        return value ^ invert
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._columns)
+
+    def __len__(self) -> int:
+        return len(self._columns)
+
+
 @dataclass(frozen=True)
 class CycleSample:
-    """One CPU cycle, as seen on the pins and inside the chip."""
+    """One cycle of the netlist, as seen on the pins and inside the chip."""
 
     bus: BusCycle
-    #: Everything sampled at the end of each phase, by name: the control lines
-    #: (active-high, by netlist node), plus the buses after Phi1 and the
-    #: registers after Phi2. None for a signal that isn't 0 or 1.
-    phi1: Mapping[str, int | None]
-    phi2: Mapping[str, int | None]
+    #: Each probe's value at the end of each phase, by name
+    phi1: Mapping[str, int]
+    phi2: Mapping[str, int]
 
-    def phase(self, phase: int) -> Mapping[str, int | None]:
+    def phase(self, phase: int) -> Mapping[str, int]:
         return self.phi1 if phase == 1 else self.phi2
 
 
@@ -252,27 +343,22 @@ def available() -> bool:
     return shutil.which("rustic6502") is not None
 
 
-def _netlist_nodes() -> list[str]:
-    nodes = ["clk0", "rw", "sync"]
-    nodes += [f"ab{i}" for i in range(16)] + [f"db{i}" for i in range(8)]
-    nodes += list(CONTROL_LINES)
-    nodes += [f"{prefix}{i}" for prefix, _ in BUSES.values() for i in range(8)]
-    for name, (prefix, _) in REGISTERS.items():
-        nodes += [f"{prefix}{i}" for i in (P_FLAGS if name == "P" else range(8))]
-    return nodes
-
-
-def _bits(row: dict[str, int], prefix: str, bits: Iterable[int] = range(8)) -> int:
-    return sum(row[f"{prefix}{i}"] << i for i in bits)
-
-
 def run_netlist(
-    memory: bytes, cycles: int, netlist: str | None = None, stimulus: Sequence[PinChange] = ()
+    memory: bytes,
+    cycles: int,
+    netlist: str | None = None,
+    stimulus: Sequence[PinChange] = (),
+    probes: Sequence[Probe] = CPU_PROBES,
+    sync: Sequence[str] = ("sync",),
 ) -> list[CycleSample]:
     """Reset the netlist into `memory` and run it for `cycles` cycles, from the
-    first opcode fetch, while `stimulus` drives its input pins. `netlist` is a
-    netlist file for rustic6502, or None for the 6502 built into it."""
-    nodes = _netlist_nodes()
+    first opcode fetch, while `stimulus` drives its input pins, and trace the
+    pins and `probes`. `netlist` is a netlist file for rustic6502, or None for
+    the 6502 built into it. The bus cycles' SYNC is the AND of the `sync`
+    nodes."""
+    pins = ["clk0", "rw", *sync, *(f"ab{i}" for i in range(16)), *(f"db{i}" for i in range(8))]
+    probed = [node for probe in probes for node in probe.nodes if node is not None]
+    nodes = list(dict.fromkeys(pins + probed))
     with tempfile.TemporaryDirectory() as tmp:
         image, trace = Path(tmp) / "memory.bin", Path(tmp) / "trace.txt"
         image.write_bytes(memory)
@@ -292,33 +378,48 @@ def run_netlist(
         lines = trace.read_text().splitlines()
 
     names = lines[0].lstrip("# ").split()[1:]
-    rows = [dict(zip(names, map(int, line.split()[1:]))) for line in lines[1:]]
+    # rustic6502 names an unnamed node by its number, as `n<number>`
+    column = {name: i for i, name in enumerate(names)}
+    column |= {node: column[f"n{node}"] for node in nodes if node.isdigit()}
+    # Each half-cycle is its number, then a 0 or 1 per node, all separated by
+    # single spaces
+    rows = [line.split(" ", 1)[1][::2] for line in lines[1:]]
+    if any(len(row) != len(names) for row in rows[:2]):
+        raise NetlistError("rustic6502's trace isn't a table of single digits")
+    columns = {
+        probe.name: (
+            tuple((column[node], bit) for bit, node in enumerate(probe.nodes) if node is not None),
+            probe.mask if probe.active_low else 0,
+        )
+        for probe in probes
+    }
+
+    def bits(row: str, prefix: str, width: int) -> int:
+        return sum((row[column[f"{prefix}{i}"]] == "1") << i for i in range(width))
+
+    clock, rw = column["clk0"], column["rw"]
+    syncs = [column[node] for node in sync]
     # The trace starts right after reset, which should leave the chip at the
     # start of the first opcode fetch
-    if rows[0]["clk0"] != 0:
+    if rows[0][clock] != "0":
         raise NetlistError("rustic6502's trace starts in Phi2, not at the start of a cycle")
-
     samples = []
     for phi1, phi2 in zip(rows[0::2], rows[1::2]):
-        if phi1["clk0"] != 0 or phi2["clk0"] != 1:
+        if phi1[clock] != "0" or phi2[clock] != "1":
             raise NetlistError("rustic6502's trace doesn't alternate between Phi1 and Phi2")
-        bus = BusCycle(_bits(phi2, "ab", range(16)), bool(phi2["rw"]), _bits(phi2, "db"), bool(phi2["sync"]))
-        lines_1 = {name: phi1[name] ^ low for name, (_, low) in CONTROL_LINES.items()}
-        lines_2 = {name: phi2[name] ^ low for name, (_, low) in CONTROL_LINES.items()}
-        buses = {name: _bits(phi1, prefix) for name, (prefix, _) in BUSES.items()}
-        registers = {
-            name: _bits(phi2, prefix, P_FLAGS if name == "P" else range(8)) for name, (prefix, _) in REGISTERS.items()
-        }
-        samples.append(CycleSample(bus, lines_1 | buses, lines_2 | registers))
+        bus = BusCycle(
+            bits(phi2, "ab", 16), phi2[rw] == "1", bits(phi2, "db", 8), all(phi2[i] == "1" for i in syncs)
+        )
+        samples.append(CycleSample(bus, _Phase(phi1, columns), _Phase(phi2, columns)))
     return samples[:cycles]
 
 
-def _handle(dut: "DUT", path: str) -> Any:
+def _handle(dut: Any, path: str) -> Any:
     # GHDL lowercases every name. Signals can be looked up in any case, but
     # instances only in lowercase.
-    handle: Any = dut
+    handle = dut
     for part in path.lower().split("."):
-        handle = getattr(handle, part)
+        handle = handle[part]
     return handle
 
 
@@ -338,63 +439,19 @@ class Divergence:
 
     cycle: int
     phase: int
-    #: (name, the CPU's value, the netlist's value)
+    #: (probe name, or "bus cycle"; the CPU's value; the netlist's value)
     differences: list[tuple[str, int | None, int | None]]
 
 
-def first_divergence(
-    cpu: list[CycleSample], netlist: list[CycleSample], compare_from: int, until: int
-) -> Divergence | None:
-    """Compare two runs over cycles [0, until). The pins are compared from the
-    first cycle, and everything inside the chip from `compare_from`, once the
-    registers have known values."""
-    for cycle in range(until):
-        ours, theirs = cpu[cycle], netlist[cycle]
-        for phase in (1, 2):
-            names: list[str] = []
-            if cycle >= compare_from:
-                names += CONTROL_LINES
-                if phase == 1:
-                    names += BUSES
-                elif cycle > compare_from and netlist[cycle - 1].bus.sync:
-                    names += REGISTERS
-            mine, other = ours.phase(phase), theirs.phase(phase)
-            differences = [(name, mine[name], other[name]) for name in names if mine[name] != other[name]]
-            if phase == 2 and ours.bus != theirs.bus:
-                differences.insert(0, ("bus cycle", None, None))
-            if differences:
-                return Divergence(cycle, phase, differences)
-    return None
+@dataclass
+class _Survey:
+    """Where one signal diverged, over a whole run."""
 
-
-def describe(
-    divergence: Divergence, cpu: list[CycleSample], netlist: list[CycleSample], compare_from: int, setup: str
-) -> str:
-    """A report of a divergence: where it happened, what differs, and the bus
-    cycles around it."""
-    cycle = divergence.cycle
-    fetches = [i for i in range(cycle + 1) if netlist[i].bus.sync]
-    where = f"cycle {cycle}, Phi{divergence.phase}"
-    if fetches:
-        fetch = netlist[fetches[-1]].bus
-        step = cycle - fetches[-1]
-        where += f", T+{step} of {fetch.data:02X} {MNEMONICS[fetch.data]} fetched from {fetch.address:04X}"
-        # The previous instruction finishes during the first two cycles of the
-        # next one
-        if step <= 1 and len(fetches) > 1:
-            previous = netlist[fetches[-2]].bus.data
-            where += f", after {previous:02X} {MNEMONICS[previous]}"
-    lines = [f"Diverged at {where} ({setup}):"]
-    for name, ours, theirs in divergence.differences:
-        if name == "bus cycle":
-            lines.append(f"  bus cycle: {cpu[cycle].bus}, netlist {netlist[cycle].bus}")
-        else:
-            lines.append(f"  {_label(name)}: {_format(name, ours)}, netlist {_format(name, theirs)}")
-    lines.append("Bus cycles:")
-    for i in range(max(0, min(compare_from, cycle) - 1), min(len(cpu), cycle + 3)):
-        marker = "!!" if i == cycle else "  "
-        lines.append(f"  {marker} {i:3}: {cpu[i].bus!s:<16} netlist {netlist[i].bus}")
-    return "\n".join(lines)
+    cycle: int
+    phase: int
+    ours: int | None
+    theirs: int | None
+    count: int = 1
 
 
 # endregion
@@ -442,14 +499,22 @@ class Setup:
         return f"A={self.a:02X} X={self.x:02X} Y={self.y:02X} S=FF P={self.p:02X}"
 
 
-def random_image(rng: random.Random, p: int, code: Iterable[int] = ()) -> tuple[bytes, Setup]:
+def random_image(
+    rng: random.Random, p: int, code: Iterable[int] = (), head: Sequence[int] = ()
+) -> tuple[bytes, Setup]:
     """64 KiB of random bytes, with the prologue at `ORIGIN` setting random A,
     X and Y and the given P, followed by `code` at `CODE`. Random bytes follow
-    the code, and every address the code reaches holds random data."""
-    return _with_program(bytearray(rng.randbytes(0x10000)), rng, p, code)
+    the code, and every address the code reaches holds random data.
+
+    A chip with more state than the CPU's can run `head` first, at `ORIGIN`,
+    to set it up: then the prologue and the code follow it, `len(head)` bytes
+    further on."""
+    return _with_program(bytearray(rng.randbytes(0x10000)), rng, p, code, head)
 
 
-def nop_image(rng: random.Random, p: int, code: Iterable[int] = ()) -> tuple[bytes, Setup]:
+def nop_image(
+    rng: random.Random, p: int, code: Iterable[int] = (), head: Sequence[int] = ()
+) -> tuple[bytes, Setup]:
     """Like `random_image`, but filled with NOPs instead of random bytes, and
     with the NMI and IRQ/BRK vectors pointing to `HANDLER`. Wherever the code
     jumps, branches, returns or takes an interrupt to, the CPU runs NOPs from
@@ -461,12 +526,14 @@ def nop_image(rng: random.Random, p: int, code: Iterable[int] = ()) -> tuple[byt
     for vector in (NMI_VECTOR, IRQ_VECTOR):
         memory[vector] = HANDLER & 0xFF
         memory[vector + 1] = HANDLER >> 8
-    return _with_program(memory, rng, p, code)
+    return _with_program(memory, rng, p, code, head)
 
 
-def _with_program(memory: bytearray, rng: random.Random, p: int, code: Iterable[int]) -> tuple[bytes, Setup]:
+def _with_program(
+    memory: bytearray, rng: random.Random, p: int, code: Iterable[int], head: Sequence[int] = ()
+) -> tuple[bytes, Setup]:
     setup = Setup(rng.randrange(0x100), rng.randrange(0x100), rng.randrange(0x100), p)
-    program = prologue(setup.a, setup.x, setup.y) + list(code)
+    program = list(head) + prologue(setup.a, setup.x, setup.y) + list(code)
     memory[ORIGIN : ORIGIN + len(program)] = bytes(program)
     memory[0x01FF] = p
     memory[RESET_VECTOR] = ORIGIN & 0xFF
@@ -517,24 +584,71 @@ def instruction_length(opcode: int) -> int:
 
 
 class NetlistComparison:
-    """Runs programs on the CPU and on the netlist, and compares them."""
+    """Runs programs on the CPU and on the netlist, and compares them.
 
-    #: How long `check_opcode` runs the netlist: the prologue, the longest
-    #: instruction (8 cycles), the next opcode fetch and the cycle after it,
-    #: and a few more. A JAM never ends, so it runs until here.
-    OPCODE_CYCLES = 32
+    The CPU runs in step with the netlist's trace, and each phase is compared
+    as it ends, so a run stops soon after it first diverges."""
 
-    def __init__(self, cpu: Mos6502Harness):
+    #: How long `check_opcode` runs the netlist after the prologue: the
+    #: longest instruction (8 cycles), the next opcode fetch and the cycle
+    #: after it, and a few more. A JAM never ends, so it runs until here.
+    OPCODE_CYCLES = 18
+    #: How many cycles to keep running after a divergence, to show the bus
+    #: cycles after it in the report
+    CONTEXT_CYCLES = 2
+    #: How many bus cycles before a divergence the report shows, at most
+    HISTORY_CYCLES = 16
+    #: How long the CPU's /RES is held at the start of a run: as long as
+    #: rustic6502 holds the netlist's at power-on
+    RESET_CYCLES = 8
+    #: Whether the chip has decimal mode, so that `check_program` has to stop
+    #: at an opcode that uses it while D is set
+    decimal_mode = True
+    #: Where the code under test starts, after the prologue (and anything a
+    #: subclass's `image` puts before it)
+    code = CODE
+    #: How many cycles everything before the code under test takes, so the
+    #: code's first opcode is fetched in this cycle
+    prologue_cycles = PROLOGUE_CYCLES
+
+    def __init__(
+        self,
+        cpu: Mos6502Harness,
+        probes: Sequence[Probe] = CPU_PROBES,
+        pins: Mapping[str, str] = PINS,
+        netlist: str | None = None,
+        sync: Sequence[str] = ("sync",),
+    ):
+        """Compare `cpu` with `netlist` (a netlist file for rustic6502, or
+        None for its built-in 6502), on `probes` as well as the pins. `pins`
+        are the input pins a stimulus can drive, and their ports. SYNC on the
+        netlist is the AND of the `sync` nodes."""
         self.cpu = cpu
+        self.netlist = netlist
+        self.sync = tuple(sync)
+        self.probes = {probe.name: probe for probe in probes}
+        if len(self.probes) != len(probes):
+            raise ValueError("Two probes have the same name")
         dut = cpu.dut
-        self._lines = {name: _handle(dut, path) for name, (path, _) in CONTROL_LINES.items()}
-        self._buses = {name: _handle(dut, path) for name, (_, path) in BUSES.items()}
-        self._registers = {name: _handle(dut, path) for name, (_, path) in REGISTERS.items()}
-        self._pins = {name: _handle(dut, port) for name, port in PINS.items()}
-        #: The samples of the cycle running now, one per phase
-        self._phases: list[dict[str, int | None]] = []
-        #: Whether to sample the internal signals in the cycle running now
-        self._sampling = False
+        self._handles = {probe.name: _handle(dut, probe.path) for probe in probes}
+        self._by_phase = {phase: [probe for probe in probes if phase in probe.phases] for phase in (1, 2)}
+        self._pins = {name: _handle(dut, port) for name, port in pins.items()}
+        #: Whether to keep comparing after the first divergence (NETLIST_SURVEY)
+        self.survey = bool(os.getenv("NETLIST_SURVEY"))
+        #: The probes to list phase by phase in reports (NETLIST_TRACE), and
+        #: the cycle to start at (NETLIST_TRACE_FROM)
+        self.trace = [name for name in os.getenv("NETLIST_TRACE", "").split(",") if name]
+        self.trace_from = int(os.getenv("NETLIST_TRACE_FROM", "-1"))
+        if unknown := [name for name in self.trace if name not in self.probes]:
+            raise ValueError(f"NETLIST_TRACE names probes that don't exist: {', '.join(unknown)}")
+        self._traced: list[tuple[int, int, list[tuple[int | None, int]]]] = []
+        #: The run in progress: the netlist's trace, the first cycle whose
+        #: probes are compared, and the cycle running now
+        self._expected: Sequence[CycleSample] = ()
+        self._compare_from = 0
+        self._cycle = -1
+        self._divergence: Divergence | None = None
+        self._surveyed: dict[str, _Survey] = {}
         #: The stimulus of the run in progress, and the half-cycle that just
         #: ended (None outside `run_cpu`)
         self._stimulus: Sequence[PinChange] = ()
@@ -547,8 +661,42 @@ class NetlistComparison:
         await cpu.start()
         return cls(cpu)
 
+    def image(self, rng: random.Random, p: int, code: Iterable[int], nops: bool = False) -> tuple[bytes, Setup]:
+        """The memory image the checks run: `code` at `self.code`, after the
+        prologue, in memory full of random bytes (see `random_image`) or of
+        NOPs (see `nop_image`). A chip with more state than the CPU's
+        overrides this to set it up before the prologue."""
+        return (nop_image if nops else random_image)(rng, p, code)
+
+    def run_netlist(
+        self,
+        memory: bytes,
+        cycles: int,
+        stimulus: Sequence[PinChange] = (),
+        probes: Sequence[Probe] | None = None,
+    ) -> list[CycleSample]:
+        """Run `memory` on the netlist, tracing what this comparison compares,
+        or only `probes` of it (see `run_netlist`)."""
+        traced = list(self.probes.values()) if probes is None else probes
+        return run_netlist(memory, cycles, self.netlist, stimulus, traced, self.sync)
+
+    # region Running
+
+    def _after_reset(self, expected: Sequence[CycleSample]):
+        """Called once `run_cpu` has reset the CPU into a run's memory, just
+        before the first cycle, with the netlist's trace of the run. A chip
+        with state that neither reset nor a program can set copies the
+        netlist's into the HDL here."""
+
     def _phase_end(self, phase: int):
-        self._phases.append(self._sample(phase) if self._sampling else {})
+        cycle = self._cycle
+        if self.trace and 0 <= cycle < len(self._expected):
+            expected = self._expected[cycle].phase(phase)
+            self._traced.append(
+                (cycle, phase, [(_read(self._handles[name]), expected[name]) for name in self.trace])
+            )
+        if self._compare_from <= cycle < len(self._expected) and (self._divergence is None or self.survey):
+            self._compare_phase(cycle, phase)
         if self._half_cycle is not None:
             self._half_cycle += 1
             self._drive(self._half_cycle + 1)
@@ -559,50 +707,92 @@ class NetlistComparison:
             if change.half_cycle == half_cycle:
                 self._pins[change.pin].value = change.level
 
-    def _sample(self, phase: int) -> dict[str, int | None]:
-        sample = {name: _read(handle) for name, handle in self._lines.items()}
-        if phase == 1:
-            sample |= {name: _read(handle) for name, handle in self._buses.items()}
-        else:
-            sample |= {name: _read(handle) for name, handle in self._registers.items()}
-            if sample["P"] is not None:
-                sample["P"] &= P_MASK
-        return sample
+    def _compare_phase(self, cycle: int, phase: int):
+        expected = self._expected[cycle].phase(phase)
+        retired = cycle > self._compare_from and self._expected[cycle - 1].bus.sync
+        differences: list[tuple[str, int | None, int | None]] = []
+        for probe in self._by_phase[phase]:
+            if probe.retired and not retired:
+                continue
+            ours = _read(self._handles[probe.name])
+            if ours is not None:
+                ours &= probe.mask
+            theirs = expected[probe.name]
+            if ours != theirs:
+                differences.append((probe.name, ours, theirs))
+        self._record(cycle, phase, differences)
+
+    def _record(self, cycle: int, phase: int, differences: list[tuple[str, int | None, int | None]]):
+        if not differences:
+            return
+        if self._divergence is None:
+            self._divergence = Divergence(cycle, phase, differences)
+        elif (self._divergence.cycle, self._divergence.phase) == (cycle, phase):
+            # The bus cycle is compared after the probes at the end of Phi2,
+            # but reported first
+            self._divergence.differences[:0] = differences
+        for name, ours, theirs in differences:
+            if name in self._surveyed:
+                self._surveyed[name].count += 1
+            else:
+                self._surveyed[name] = _Survey(cycle, phase, ours, theirs)
 
     async def run_cpu(
-        self, memory: bytes, cycles: int, stimulus: Sequence[PinChange] = (), sample_from: int = 0
-    ) -> list[CycleSample]:
+        self,
+        memory: bytes,
+        cycles: int,
+        stimulus: Sequence[PinChange] = (),
+        expected: Sequence[CycleSample] = (),
+        compare_from: int = 0,
+        probes: Sequence[Probe] | None = None,
+    ) -> tuple[list[BusCycle], Divergence | None]:
         """Reset the CPU into `memory` and run it for `cycles` cycles, from the
-        first opcode fetch, while `stimulus` drives its input pins. Its
-        internal signals are sampled from cycle `sample_from` on; before that,
-        each `CycleSample` only has the bus cycle."""
+        first opcode fetch, while `stimulus` drives its input pins. Each cycle
+        is compared with the netlist's in `expected`: its bus cycle, and from
+        cycle `compare_from` on, the probes (or only `probes` of them, which
+        the netlist's run has to have traced). The run stops a few cycles
+        after the first divergence (unless surveying).
+
+        Returns the bus cycles, and the first divergence, if any."""
+        compared = list(self.probes.values()) if probes is None else probes
+        self._by_phase = {phase: [probe for probe in compared if phase in probe.phases] for phase in (1, 2)}
         cpu = self.cpu
         # The last run's stimulus can have left a pin asserted
         cpu.release_pins()
         cpu.memory = bytearray(memory)
-        await cpu.reset()
+        await cpu.reset(self.RESET_CYCLES)
         # Depending on what it was doing, the CPU can write to memory in the
         # cycles after /RES goes low. The netlist starts from power-on, so
         # restore the image to start both from the same memory.
         cpu.memory = bytearray(memory)
+        self._after_reset(expected)
+        self._expected = expected
+        self._compare_from = compare_from
+        self._divergence = None
+        self._surveyed = {}
+        self._traced = []
         self._stimulus = stimulus
         self._half_cycle = -1
         for change in stimulus:
             if change.half_cycle <= 0:
                 self._pins[change.pin].value = change.level
-        samples = []
+        trace: list[BusCycle] = []
         try:
             for cycle in range(cycles):
-                self._sampling = cycle >= sample_from
-                self._phases.clear()
+                divergence = self._divergence
+                if divergence is not None and not self.survey and cycle > divergence.cycle + self.CONTEXT_CYCLES:
+                    break
+                self._cycle = cycle
                 bus = await cpu.cycle()
-                phi1, phi2 = self._phases
-                samples.append(CycleSample(bus, phi1, phi2))
+                trace.append(bus)
+                if cycle < len(expected) and bus != expected[cycle].bus:
+                    self._record(cycle, 2, [("bus cycle", None, None)])
         finally:
-            self._sampling = False
+            self._cycle = -1
+            self._expected = ()
             self._half_cycle = None
             self._stimulus = ()
-        return samples
+        return trace, self._divergence
 
     async def compare(
         self,
@@ -611,16 +801,77 @@ class NetlistComparison:
         until: int,
         setup: str,
         stimulus: Sequence[PinChange] = (),
+        code: int | None = None,
+        probes: Sequence[Probe] | None = None,
     ) -> str | None:
         """Run `memory` on the CPU, with the same stimulus as the netlist's
-        run of it, and compare the two over cycles [0, until). Returns a report
-        of the first divergence, or None."""
-        code = _code_fetch(memory, netlist)
-        cpu = await self.run_cpu(memory, until, stimulus, sample_from=code)
-        divergence = first_divergence(cpu, netlist, code, until)
+        run of it, and compare the two over cycles [0, until): the pins from
+        the first cycle, and the probes (or only `probes` of them) from the
+        first fetch from `code` (by default `self.code`), once the program has
+        set up the state they depend on. Returns a report of the first
+        divergence, or None."""
+        start = _code_fetch(memory, netlist, self.code if code is None else code)
+        trace, divergence = await self.run_cpu(memory, until, stimulus, netlist[:until], start, probes)
         if divergence is None:
             return None
-        return describe(divergence, cpu, netlist, code, setup)
+        return self.describe(divergence, trace, netlist, start, setup)
+
+    # endregion
+
+    # region Reports
+
+    def _label(self, name: str) -> str:
+        return self.probes[name].label if name in self.probes else name
+
+    def _format(self, name: str, value: int | None) -> str:
+        if name in self.probes:
+            return self.probes[name].format(value)
+        return "X" if value is None else str(value)
+
+    def describe(
+        self, divergence: Divergence, cpu: list[BusCycle], netlist: list[CycleSample], compare_from: int, setup: str
+    ) -> str:
+        """A report of a divergence: where it happened, what differs, and the
+        bus cycles around it."""
+        cycle = divergence.cycle
+        lines = [f"Diverged at {where(netlist, cycle, divergence.phase)} ({setup}):"]
+        for name, ours, theirs in divergence.differences:
+            if name == "bus cycle":
+                lines.append(f"  bus cycle: {cpu[cycle]}, netlist {netlist[cycle].bus}")
+            else:
+                lines.append(f"  {self._label(name)}: {self._format(name, ours)}, netlist {self._format(name, theirs)}")
+        lines.append("Bus cycles:")
+        first = max(0, min(compare_from, cycle) - 1, cycle - self.HISTORY_CYCLES)
+        for i in range(first, min(len(cpu), cycle + self.CONTEXT_CYCLES + 1)):
+            marker = "!!" if i == cycle else "  "
+            lines.append(f"  {marker} {i:3}: {cpu[i]!s:<16} netlist {netlist[i].bus}")
+        if self.trace:
+            start = self.trace_from if self.trace_from >= 0 else cycle - 16
+            lines.append(f"Traced signals, {' / '.join(self.trace)} (ours, netlist):")
+            for traced_cycle, phase, values in self._traced:
+                if start <= traced_cycle <= cycle + self.CONTEXT_CYCLES:
+                    shown = "  ".join(
+                        f"{self._format(name, ours & self.probes[name].mask if ours is not None else None)}"
+                        f" {self._format(name, theirs)}"
+                        for name, (ours, theirs) in zip(self.trace, values)
+                    )
+                    marker = "!!" if any((o & self.probes[n].mask if o is not None else None) != t
+                                         for n, (o, t) in zip(self.trace, values)) else "  "
+                    lines.append(f"  {marker} {traced_cycle:5} Phi{phase}: {shown}")
+        if self.survey:
+            lines.append("Every signal that diverged (first divergence, and how many phases):")
+            for name, seen in sorted(self._surveyed.items(), key=lambda item: (item[1].cycle, item[1].phase)):
+                values = "" if name == "bus cycle" else (
+                    f": {self._format(name, seen.ours)}, netlist {self._format(name, seen.theirs)}"
+                )
+                lines.append(
+                    f"  {self._label(name)} at {where(netlist, seen.cycle, seen.phase)}{values}, {seen.count} phases"
+                )
+        return "\n".join(lines)
+
+    # endregion
+
+    # region Programs
 
     async def check_opcode(self, opcode: int, seed: int, decimal: bool = False) -> str | None:
         """Run one opcode with random registers, operands and memory, and
@@ -633,10 +884,10 @@ class NetlistComparison:
         rng = random.Random(opcode << 16 | seed)
         p = (0b1100_0111 if seed % 2 else 0) | (D_FLAG if decimal else 0)
         operands = [rng.randrange(0x100), rng.randrange(0x100)]
-        memory, setup = random_image(rng, p, [opcode, *operands])
+        memory, setup = self.image(rng, p, [opcode, *operands])
 
-        netlist = run_netlist(memory, self.OPCODE_CYCLES)
-        code = _code_fetch(memory, netlist)
+        netlist = self.run_netlist(memory, self.prologue_cycles + self.OPCODE_CYCLES)
+        code = _code_fetch(memory, netlist, self.code)
         following = next((i for i in range(code + 1, len(netlist)) if netlist[i].bus.sync), None)
         until = len(netlist) if following is None else min(following + 2, len(netlist))
         return await self.compare(
@@ -649,19 +900,19 @@ class NetlistComparison:
         divergence, or None.
 
         The comparison stops at the fetch of an opcode it can't compare: ANE,
-        LXA, or one in `DECIMAL_OPCODES` while D is set (the program can set D
-        with SED, PLP or RTI).
+        LXA, or (on a chip with decimal mode) one in `DECIMAL_OPCODES` while D
+        is set (the program can set D with SED, PLP or RTI).
         """
         rng = random.Random(seed)
-        memory, setup = random_image(rng, rng.randrange(0x100) & ~D_FLAG)
-        netlist = run_netlist(memory, cycles)
-        code = _code_fetch(memory, netlist)
+        memory, setup = self.image(rng, rng.randrange(0x100) & ~D_FLAG, [])
+        netlist = self.run_netlist(memory, cycles)
+        code = _code_fetch(memory, netlist, self.code)
         until = len(netlist)
         for i in range(code, len(netlist) - 1):
             bus = netlist[i].bus
             if not bus.sync:
                 continue
-            decimal = any((netlist[j].phi2["P"] or 0) & D_FLAG for j in (i, i + 1))
+            decimal = self.decimal_mode and any(netlist[j].phi2["p"] & D_FLAG for j in (i, i + 1))
             if bus.data in UNCOMPARED_OPCODES or (decimal and bus.data in DECIMAL_OPCODES):
                 until = i + 1
                 break
@@ -681,12 +932,12 @@ class NetlistComparison:
         """
         rng = random.Random(opcode << 16 | seed)
         operands = [rng.randrange(0x100) for _ in range(instruction_length(opcode) - 1)]
-        memory, setup = nop_image(rng, p, [opcode, *operands])
-        fetch = 2 * PROLOGUE_CYCLES
+        memory, setup = self.image(rng, p, [opcode, *operands], nops=True)
+        fetch = 2 * self.prologue_cycles
         stimulus = [PinChange(c.half_cycle + fetch, c.pin, c.level) for c in changes]
-        netlist = run_netlist(memory, PROLOGUE_CYCLES + cycles, stimulus=stimulus)
-        if _code_fetch(memory, netlist) != PROLOGUE_CYCLES:
-            raise NetlistError(f"The prologue didn't take {PROLOGUE_CYCLES} cycles on the netlist")
+        netlist = self.run_netlist(memory, self.prologue_cycles + cycles, stimulus)
+        if _code_fetch(memory, netlist, self.code) != self.prologue_cycles:
+            raise NetlistError(f"The prologue didn't take {self.prologue_cycles} cycles on the netlist")
         events = ", ".join(f"{c.pin}={c.level} at {c.half_cycle:+d}" for c in changes)
         return await self.compare(
             memory,
@@ -696,17 +947,38 @@ class NetlistComparison:
             stimulus,
         )
 
+    # endregion
 
-def _code_fetch(memory: bytes, netlist: list[CycleSample]) -> int:
-    """The cycle that fetches the first opcode after the prologue. Checks that
-    the netlist's trace starts at the first opcode fetch, as the CPU's does."""
-    code = next((i for i, c in enumerate(netlist) if c.bus.sync and c.bus.address == CODE), None)
-    if netlist[0].bus != BusCycle(ORIGIN, True, memory[ORIGIN], True) or code is None:
+
+def where(netlist: Sequence[CycleSample], cycle: int, phase: int) -> str:
+    """Where a cycle is in the program, for reports: the instruction running,
+    and how far into it."""
+    fetches = [i for i in range(cycle + 1) if netlist[i].bus.sync]
+    text = f"cycle {cycle}, Phi{phase}"
+    if fetches:
+        fetch = netlist[fetches[-1]].bus
+        step = cycle - fetches[-1]
+        text += f", T+{step} of {fetch.data:02X} {MNEMONICS[fetch.data]} fetched from {fetch.address:04X}"
+        # The previous instruction finishes during the first two cycles of the
+        # next one
+        if step <= 1 and len(fetches) > 1:
+            previous = netlist[fetches[-2]].bus.data
+            text += f", after {previous:02X} {MNEMONICS[previous]}"
+    return text
+
+
+def _code_fetch(memory: bytes, netlist: list[CycleSample], code: int = CODE) -> int:
+    """The cycle that fetches the first opcode from `code`, after the
+    prologue. Checks that the netlist's trace starts at the first opcode
+    fetch, as the CPU's does."""
+    fetch = next((i for i, c in enumerate(netlist) if c.bus.sync and c.bus.address == code), None)
+    if netlist[0].bus != BusCycle(ORIGIN, True, memory[ORIGIN], True) or fetch is None:
         raise NetlistError(
-            f"rustic6502's trace doesn't start at the first opcode fetch, from {ORIGIN:04X}:\n"
+            f"rustic6502's trace doesn't start at the first opcode fetch, from {ORIGIN:04X}, "
+            f"or never fetches from {code:04X}:\n"
             + "\n".join(f"  {i:3}: {c.bus}" for i, c in enumerate(netlist[:16]))
         )
-    return code
+    return fetch
 
 
 # endregion

@@ -98,8 +98,9 @@ the data pins driving the internal bus. Visual 2A03: node 10839.
 
 `SQA_LC`, `SQB_LC`, `TRI_LC` and `RND_LC`: the carry into each channel's
 @ref length_counter, which is the channel's halt bit, inverted. While it's
-low, the length counter holds. Visual 2A03: nodes `sq0_len_reload`,
-`sq1_len_reload`, `tri_len_reload` and `noi_len_reload`.
+low, the length counter holds. Visual 2A03: nodes `sq0_/lenhalt`,
+`sq1_/lenhalt`, `tri_/lin_en` and `noi_/lenhalt`. (The netlist's
+`xx_len_reload` nodes are the strobes that step the counters.)
 
 ### `NOxx` Length counter finished {#Ricoh_2A03_Signal_NOxx}
 

@@ -1,0 +1,689 @@
+"""Compare the 2A03 with the transistor-level netlist of a real one.
+
+This is the 6502's netlist comparison (`cores/mos_6502/netlist.py`), run on
+the Visual 2A03 netlist, which rustic6502 simulates like the Visual6502 one.
+It compares the CPU core the same way, under its `cpu` instance, and the rest
+of the chip as well:
+
+- `CHIP_PROBES`: the APU clocks, the register strobes, the frame counter's
+  outputs, both DMA controllers' control lines, RDY, the internal data bus
+  and the pins, at the end of both phases.
+- `APU_PROBES`: every channel's registers, counters, LFSRs and flags, and the
+  channel outputs, at the end of both phases.
+
+The netlist names the APU's nodes after what they hold (`sq0_p` is square
+0's period register), and each probe pairs one with the VHDL signal that
+models the same latch. The real chip's counters keep two nodes per bit: the
+value, which `xx_t0` and the like name, and the next value worked out during
+ACLK1, which is `xx_+t0`. The value is the one compared, and it's
+`apu_counter.value`.
+
+**Starting state.** rustic6502 starts the netlist from power-on every run,
+and resets it into the program. The VHDL runs every test one after the
+other, so it carries on from where the last one left off. `/RES` clears the
+APU's counters and flags on both, but not the registers a program writes,
+like the periods, the DMC's address or `$4017`. So every program starts with
+`init_block`, which writes every register, before the prologue sets up the
+CPU's registers. Before each run, `POWER_ON_PROGRAM` writes all of them on the
+VHDL with the values the netlist powers on with. A few latches can't be set by
+a program: the sprite DMA's page, the DMC's sample buffer, the noise
+channel's random LFSR, and the noise channel's and the DMC's frequency LFSRs.
+Those are forced to the netlist's values (`POWER_ON`) until the strobe that
+next loads them.
+
+**What isn't compared.** A few things the netlist does look like flaws in it,
+or in how rustic6502 simulates it, rather than what a real 2A03 does. The
+programs avoid them, and the comparison stops before them:
+
+- A read of `$4017` (see `READABLE`).
+- Noise period index `$C` (see `UNCOMPARED_NOISE_PERIOD`).
+- A DMC fetch right after a sprite DMA write (see
+  `Ricoh2A03Comparison.comparable`).
+
+The 2A03 has no RDY or SYNC pin, so its CPU's RDY is a probe, and the bus
+cycles' SYNC is the CPU's while it owns the address pins. Its decimal mode is
+cut, so `check_program` compares ADC and SBC with D set like any other
+opcode.
+
+The netlist is `../rustic6502/netlists/ricoh_2a03.netlist` next to this
+repository, or the file `RICOH_2A03_NETLIST` names.
+"""
+
+import os
+import random
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import replace
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from cocotb.handle import Force, Release
+
+from cores.mos_6502 import netlist as mos_6502_netlist
+from cores.mos_6502.harness import RESET_VECTOR, BusCycle
+from cores.mos_6502.netlist import (
+    CPU_PROBES,
+    CycleSample,
+    Divergence,
+    NetlistComparison,
+    PinChange,
+    Probe,
+    Setup,
+    _handle,
+    line,
+    nop_image,
+    random_image,
+    vector,
+)
+from cores.ricoh_2a03.harness import Ricoh2A03Harness
+
+if TYPE_CHECKING:
+    from ricoh_2a03 import Ricoh2a03 as DUT
+
+#: The Visual 2A03 netlist, for rustic6502
+NETLIST = Path(
+    os.getenv("RICOH_2A03_NETLIST")
+    or Path(__file__).resolve().parents[3] / "rustic6502" / "netlists" / "ricoh_2a03.netlist"
+)
+
+
+def available() -> bool:
+    """Whether rustic6502 is on the PATH, and the netlist is there."""
+    return mos_6502_netlist.available() and NETLIST.is_file()
+
+
+# region Signals
+
+
+def reversed_vector(prefix: str, width: int, path: str, phases: tuple[int, ...] = (1, 2)) -> Probe:
+    """A probe of the nodes `<prefix>0` to `<prefix><width - 1>`, whose bit 0
+    is the HDL signal's top bit. The netlist numbers some LFSRs from the other
+    end."""
+    return Probe(prefix, path, tuple(f"{prefix}{width - 1 - i}" for i in range(width)), phases=phases)
+
+
+#: The register strobes. The netlist's write strobes are high during Phi2 of
+#: the write, like the VHDL's; its read strobes are active-low.
+_WRITES = ["4000", "4001", "4002", "4003", "4004", "4005", "4006", "4007", "4008", "400A", "400B", "400C",
+           "400E", "400F", "4010", "4011", "4012", "4013", "4014", "4015", "4016", "4017", "401A"]  # fmt: skip
+_READS = ["4015", "4016", "4017", "4018", "4019", "401A"]
+
+#: What connects the APU, the DMA controllers and the CPU
+CHIP_PROBES: list[Probe] = [
+    line("apu_clk1", "ACLK1"),
+    line("apu_/clk2", "ACLK2", active_low=True),
+    line("rdy", "RDY"),
+    *(line(f"w{address.lower()}", f"W{address}") for address in _WRITES),
+    *(line(f"/r{address.lower()}", f"R{address}", active_low=True) for address in _READS),
+    line("irq_internal", "INT"),
+    line("snd_halt", "LOCK"),
+    line("frm_/quarter", "LFO1", active_low=True),
+    line("frm_/half", "LFO2", active_low=True),
+    line("/ab_use_pcm", "DMCAB", active_low=True),
+    # Unnamed: it pauses the sprite DMA while the DMC fetches
+    line("11515", "RUNDMC"),
+    # High while the DMC is ready, despite its name: it's low while the DMC's
+    # DMA is active, and lets the CPU's RDY high
+    line("pcm_dma_/rdy", "DMCRDY"),
+    line("pcm_irq_out", "DMCINT"),
+    line("ab_use_spr_r", "SPR_CPU"),
+    line("ab_use_spr_w", "SPR_PPU"),
+    # rustic6502 puts memory on the data pins during Phi1 already, while the
+    # harness waits for Phi2, as the real bus does
+    vector("_db", 8, "bus_DB", phases=(2,)),
+    vector("out", 3, "out_pins_OUT"),
+    line("joy1", "in0_pin_n_IN0"),
+    line("joy2", "in1_pin_n_IN1"),
+]
+
+
+def _envelope(prefix: str, path: str) -> list[Probe]:
+    return [
+        line(f"{prefix}envmode", f"{path}.constant_volume"),
+        line(f"{prefix}lenhalt", f"{path}.loop_envelope"),
+        vector(f"{prefix}envp", 4, f"{path}.volume_register"),
+        vector(f"{prefix}envt", 4, f"{path}.decay_counter.value"),
+        vector(f"{prefix}envc", 4, f"{path}.envelope_counter.value"),
+    ]
+
+
+def _length(prefix: str, path: str, silenced: str, carry: Probe) -> list[Probe]:
+    """A channel's length counter. Its `xx_len_reload` steps the counter, and
+    the carry into it (`xx_LC`) is the inverse of the halt flag."""
+    return [
+        line(f"{prefix}en", f"{path}.enabled"),
+        line(f"{prefix}on", f"{path}.counting"),
+        line(f"{prefix}silence", silenced),
+        line(f"{prefix}len_reload", f"{path}.step"),
+        vector(f"{prefix}len", 8, f"{path}.counter.value"),
+        carry,
+    ]
+
+
+def _square(channel: int) -> list[Probe]:
+    prefix, path = f"sq{channel}_", f"square{channel}"
+    output = "AB"[channel]
+    return [
+        vector(f"{prefix}duty", 2, f"{path}.duty_register"),
+        line(f"{prefix}swpen", f"{path}.sweep_enabled"),
+        vector(f"{prefix}swpp", 3, f"{path}.sweep_period"),
+        line(f"{prefix}swpdir", f"{path}.DEC"),
+        vector(f"{prefix}swpb", 3, f"{path}.SR"),
+        vector(f"{prefix}p", 11, f"{path}.period_register"),
+        vector(f"{prefix}t", 11, f"{path}.frequency_counter.value"),
+        vector(f"{prefix}c", 3, f"{path}.duty_counter.value"),
+        vector(f"{prefix}swpt", 3, f"{path}.sweep_counter.value"),
+        *_envelope(prefix, f"{path}.envelope"),
+        *_length(prefix, f"{path}_length", f"NOSQ{output}", line(f"{prefix}/lenhalt", f"SQ{output}_LC")),
+        vector(f"{prefix}out", 4, f"SQ{output}"),
+    ]
+
+
+#: Every channel's registers, counters and flags, and its output
+APU_PROBES: list[Probe] = [
+    *_square(0),
+    *_square(1),
+    line("tri_lin_en", "triangle.control"),
+    vector("tri_lin", 7, "triangle.linear_register"),
+    vector("tri_p", 11, "triangle.period_register"),
+    vector("tri_lc", 7, "triangle.linear_counter.value"),
+    vector("tri_t", 11, "triangle.frequency_counter.value"),
+    vector("tri_c", 5, "triangle.output_counter.value"),
+    *_length("tri_", "triangle_length", "NOTRI", line("tri_/lin_en", "TRI_LC")),
+    vector("tri_out", 4, "TRI"),
+    line("noi_lfsrmode", "noise.mode"),
+    vector("noi_freq", 4, "noise.period_index"),
+    reversed_vector("noi_t", 11, "noise.frequency_lfsr"),
+    # The static registers, which shift as the frequency LFSR reloads
+    reversed_vector("noi_c", 15, "noise.random_registers"),
+    *_envelope("noi_", "noise.envelope"),
+    *_length("noi_", "noise_length", "NORND", line("noi_/lenhalt", "RND_LC")),
+    vector("noi_out", 4, "RND"),
+    line("pcm_irqen", "delta_modulation.irq_enabled"),
+    line("pcm_loop", "delta_modulation.loop_sample"),
+    vector("pcm_freq", 4, "delta_modulation.rate_index"),
+    vector("pcm_sa", 8, "delta_modulation.address_register"),
+    vector("pcm_l", 8, "delta_modulation.length_register"),
+    line("pcm_irq", "delta_modulation.interrupt_flag"),
+    line("pcm_en", "delta_modulation.enabled"),
+    vector("pcm_a", 15, "delta_modulation.address_count"),
+    vector("pcm_lc", 12, "delta_modulation.length_counter.value"),
+    vector("pcm_bits", 3, "delta_modulation.bit_counter.value"),
+    reversed_vector("pcm_t", 9, "delta_modulation.frequency_lfsr"),
+    vector("pcm_buf", 8, "delta_modulation.sample_buffer"),
+    vector("pcm_sr", 8, "delta_modulation.shift_register"),
+    vector("pcm_out", 7, "DMC"),
+    line("frm_seqmode", "frame.mode_register"),
+    line("frm_intmode", "frame.inhibit_register"),
+    line("frame_irq", "frame.interrupt_flag"),
+    vector("frm_t", 15, "frame.lfsr"),
+    vector("spr_page", 8, "spr_dma.page"),
+    Probe("spr_addr", "spr_dma.low_address", tuple(f"spr_addr{i}" for i in range(8))),
+    line("spr_startdma", "spr_dma.start_pending"),
+    # Unnamed: the latches behind `spr_data`, which only drives the bus
+    Probe("dma_buffer", "dma_buf.buffer_latch", tuple(str(node) for node in range(13212, 13204, -1))),
+]
+
+#: The latches no program can set, which get the netlist's power-on values
+#: before each run, and the strobe that next loads each one. The noise
+#: channel's random LFSR has two: the static registers, which step when the
+#: frequency LFSR reloads (`NFLOAD`), and the latch copied from them during
+#: ACLK1. The noise channel's and the DMC's frequency LFSRs run all the time,
+#: and only reload their seed once they reach their last state, so when they
+#: do depends on where they were at power-on. /RES only shifts zeros into
+#: them for as long as it's held, which isn't long enough to clear them. Their
+#: output latches copy the next state from the forced one during ACLK1.
+POWER_ON: list[tuple[Probe, str]] = [
+    (vector("spr_page", 8, "spr_dma.page"), "W4014"),
+    (vector("pcm_buf", 8, "delta_modulation.sample_buffer"), "delta_modulation.PCM"),
+    (reversed_vector("noi_c", 15, "noise.random_registers"), "noise.NFLOAD"),
+    (reversed_vector("noi_c", 15, "noise.random_lfsr"), "ACLK1"),
+    (reversed_vector("noi_t", 11, "noise.frequency_lfsr"), "ACLK1"),
+    (reversed_vector("pcm_t", 9, "delta_modulation.frequency_lfsr"), "ACLK1"),
+]
+
+#: The CPU core, and what connects it to the rest of the chip: what the
+#: opcode, program and stimulus checks compare, which leave the APU quiet
+CORE_PROBES: list[Probe] = [probe.under("cpu") for probe in CPU_PROBES] + CHIP_PROBES
+
+#: What the frame counter's quarter and half frames step, after a channel's
+#: prefix: the length counters (and whether they've finished), the
+#: envelopes and the sweep counters
+_FRAME_STEPPED = ("len", "on", "silence", "envt", "envc", "swpt")
+
+#: What the frame counter checks compare: the chip probes (the frame
+#: counter's outputs and interrupt among them), the frame counter, and what
+#: it steps. They run for a whole frame or more, and every probe makes each
+#: cycle slower to compare, so they leave out the CPU core's, which the pins
+#: show the effects of, and the channels' timers.
+FRAME_PROBES: list[Probe] = CHIP_PROBES + [
+    probe
+    for probe in APU_PROBES
+    if probe.name.startswith(("frm_", "frame_"))
+    or probe.name.split("_", 1)[1] in _FRAME_STEPPED
+    or probe.name == "tri_lc"
+]
+
+#: Everything compared
+PROBES: list[Probe] = CORE_PROBES + APU_PROBES
+
+#: The address multiplexer's DMC and sprite DMA write selects, traced on every
+#: run to find where `Ricoh2A03Comparison.comparable` stops comparing
+MULTIPLEXER_TRACE: list[Probe] = [
+    replace(line("ab_use_pcm", "DMCAB"), name="multiplexer:ab_use_pcm"),
+    replace(line("ab_use_spr_w", "SPR_PPU"), name="multiplexer:ab_use_spr_w"),
+]
+
+#: The input pins a stimulus can drive. The 2A03 has no RDY pin.
+PINS: dict[str, str] = {
+    "res": "reset_pin_n_RES",
+    "irq": "irq_pin_n_IRQ",
+    "nmi": "nmi_pin_n_NMI",
+}
+
+#: The netlist's SYNC is the CPU's, while it owns the address pins, like the
+#: VHDL's `sync_SYNC`
+SYNC = ("c_sync", "ab_use_cpu")
+
+# endregion
+
+# region Programs
+
+#: The registers `init_block` writes, in order: the enables first, so the
+#: length writes load the counters, then the frame counter, the channels, and
+#: the OUT pins. `$4014` would start a sprite DMA, so it isn't written.
+REGISTERS = [0x4015, 0x4017, *range(0x4000, 0x4009), *range(0x400A, 0x400D), *range(0x400E, 0x4014), 0x4016]
+
+#: What `init_block` writes by default: every channel off, the frame
+#: interrupt inhibited, and the 4-step sequence, so nothing the APU does can
+#: reach the CPU
+QUIET = {address: 0 for address in REGISTERS} | {0x4017: 0x40}
+
+#: How many cycles each register write in `init_block` takes
+WRITE_CYCLES = 6
+
+
+def init_block(registers: Mapping[int, int]) -> list[int]:
+    """Write each register, in order: `LDA #value`, `STA address`."""
+    code: list[int] = []
+    for address, value in registers.items():
+        code += [0xA9, value, 0x8D, address & 0xFF, address >> 8]
+    return code
+
+
+#: The noise period the programs don't use. The netlist's PLA gives it a seed
+#: of $242 (in `noise.frequency_lfsr`'s bit order), which reloads every 482
+#: APU cycles, rather than $642, which reloads every 381: the period NESdev
+#: documents (762 CPU cycles), and the VHDL's. The pull-down from seed bit 10
+#: (node 11534) gated by this period's decoder line (node 11646) looks like a
+#: flaw in the netlist, so it isn't compared.
+UNCOMPARED_NOISE_PERIOD = 0xC
+
+
+def register_value(rng: random.Random, address: int) -> int:
+    """A random value to write to a register."""
+    value = rng.randrange(0x100)
+    if address == 0x400E and value & 0x0F == UNCOMPARED_NOISE_PERIOD:
+        value ^= 0x01
+    return value
+
+
+def random_registers(rng: random.Random, dmc: bool = True) -> dict[int, int]:
+    """A random value for every register `init_block` writes. Without `dmc`,
+    the DMC stays off, so no DMA can stall the CPU during the block."""
+    registers = {address: register_value(rng, address) for address in REGISTERS}
+    if not dmc:
+        registers[0x4015] &= ~0x10
+    return registers
+
+
+def delay(rng: random.Random) -> list[int]:
+    """`LDX #n`, `DEX`, `BNE` back to it: 2 + 5n - 1 cycles, for a random n."""
+    return [0xA2, rng.randrange(1, 40), 0xCA, 0xD0, 0xFD]
+
+
+#: The registers a program can read. Not `$4017`: the netlist's `$4015` read
+#: strobe (`/r4015`) doesn't decode A1, so on the netlist a read of `$4017`
+#: is a read of `$4015` too, which returns the APU's status instead of the
+#: controller port, and acknowledges the frame interrupt. A real 2A03 doesn't
+#: do that (games read the second controller from `$4017`), so it's taken to
+#: be a flaw in the netlist, and isn't compared.
+READABLE = [address for address in range(0x4000, 0x4020) if address != 0x4017]
+
+
+def register_access(rng: random.Random) -> list[int]:
+    """A random read or write of `$4000`-`$401F`: mostly writes of the
+    registers a program sets, and now and then `$4014`, which starts a sprite
+    DMA."""
+    kind = rng.randrange(32)
+    if kind == 0:
+        address = 0x4014
+    elif kind < 20:
+        address = rng.choice(REGISTERS)
+    elif kind < 24:
+        address = 0x4000 + rng.randrange(0x20)
+    elif kind < 28:
+        return [0xAD, 0x15, 0x40]  # LDA $4015
+    else:
+        address = rng.choice(READABLE)
+        return [0xAD, address & 0xFF, address >> 8]  # LDA address
+    return [0xA9, register_value(rng, address), 0x8D, address & 0xFF, address >> 8]  # LDA #value, STA address
+
+
+def jump_here(address: int) -> list[int]:
+    return [0x4C, address & 0xFF, address >> 8]
+
+
+#: Where `POWER_ON_PROGRAM` runs from
+POWER_ON_ORIGIN = 0x8000
+
+#: Sets the registers to what the netlist powers on with, all zeros: run on
+#: the VHDL before each comparison, which then resets it. The write of `$80`
+#: to `$4017` makes a quarter and a half frame straight away, which clears the
+#: reload flags that writing the other registers set.
+POWER_ON_PROGRAM = (
+    init_block({address: 0 for address in REGISTERS if address != 0x4017} | {0x4017: 0x80})
+    + init_block({0x4017: 0x00})
+    + jump_here(POWER_ON_ORIGIN + 5 * (len(REGISTERS) + 1))
+)
+
+
+#: An IRQ handler that acknowledges both of the APU's interrupts: reading
+#: `$4015` clears the frame interrupt, and writing `$4010` with bit 7 clear
+#: clears the DMC's (and turns it off)
+IRQ_HANDLER = [
+    0x48,               # PHA
+    0xAD, 0x15, 0x40,   # LDA $4015
+    0xA9, 0x0F,         # LDA #$0F
+    0x8D, 0x10, 0x40,   # STA $4010
+    0x68,               # PLA
+    0x40,               # RTI
+]  # fmt: skip
+
+# endregion
+
+
+class Ricoh2A03Comparison(NetlistComparison):
+    """Runs programs on the 2A03 and on its netlist, and compares them.
+
+    Every program starts with `init_block`, so `code` and `prologue_cycles`
+    count it in."""
+
+    decimal_mode = False
+    code = mos_6502_netlist.CODE + len(init_block(QUIET))
+    prologue_cycles = mos_6502_netlist.PROLOGUE_CYCLES + WRITE_CYCLES * len(QUIET)
+
+    def __init__(self, cpu: Ricoh2A03Harness, probes: Sequence[Probe] = PROBES):
+        """Compare `cpu` with the netlist on `probes` (by default, everything)
+        as well as the pins."""
+        super().__init__(cpu, probes, PINS, str(NETLIST), SYNC)
+        dut = cpu.dut
+        self._power_on = [
+            (_power_on_name(probe), _handle(dut, probe.path), _handle(dut, strobe), probe.path)
+            for probe, strobe in POWER_ON
+        ]
+        #: The power-on values still forced, until their strobes load them:
+        #: each one's signal, strobe and path
+        self._forced: list[tuple[Any, Any, str]] = []
+        #: The probes of the signals being released at the end of this phase,
+        #: which still read their forced values, so aren't compared until the
+        #: next
+        self._releasing: set[str] = set()
+
+    @classmethod
+    async def start(  # type: ignore[override]
+        cls, dut: "DUT", probes: Sequence[Probe] = PROBES
+    ) -> "Ricoh2A03Comparison":
+        cpu = Ricoh2A03Harness(dut)
+        await cpu.start()
+        return cls(cpu, probes)
+
+    def image(
+        self, rng: random.Random, p: int, code: Iterable[int], nops: bool = False, registers: Mapping[int, int] = QUIET
+    ) -> tuple[bytes, Setup]:
+        """Like the 6502's, with `init_block(registers)` before the prologue.
+        `registers` has to write the same registers as `QUIET`, so that the
+        code starts at `self.code`."""
+        if list(registers) != list(QUIET):
+            raise ValueError("The init block has to write every register in REGISTERS, in order")
+        return (nop_image if nops else random_image)(rng, p, code, init_block(registers))
+
+    def run_netlist(
+        self,
+        memory: bytes,
+        cycles: int,
+        stimulus: Sequence[PinChange] = (),
+        probes: Sequence[Probe] | None = None,
+    ) -> list[CycleSample]:
+        traced = list(self.probes.values()) if probes is None else list(probes)
+        traced += POWER_ON_TRACE + MULTIPLEXER_TRACE
+        return mos_6502_netlist.run_netlist(memory, cycles, self.netlist, stimulus, traced, self.sync)
+
+    async def compare(
+        self,
+        memory: bytes,
+        netlist: list[CycleSample],
+        until: int,
+        setup: str,
+        stimulus: Sequence[PinChange] = (),
+        code: int | None = None,
+        probes: Sequence[Probe] | None = None,
+    ) -> str | None:
+        """Like the 6502's, but over cycles [0, `comparable(netlist, until)`)."""
+        return await super().compare(memory, netlist, self.comparable(netlist, until), setup, stimulus, code, probes)
+
+    @staticmethod
+    def comparable(netlist: Sequence[CycleSample], until: int) -> int:
+        """Where to stop comparing a run of the netlist that would otherwise
+        stop at `until`: before the first DMC fetch that comes right after a
+        sprite DMA write, which happens when the DMC fetches during a sprite
+        DMA.
+
+        The DMC's address counter refreshes its value from its next-value
+        nodes (`pcm_+a0` to `pcm_+a14`) during ACLK1, and `ab_use_pcm` joins
+        those nodes to the address multiplexer's (`spr_a0` to `spr_a15`). A
+        DMC fetch takes the address pins during an ACLK1, so the multiplexer's
+        nodes join the counter's loop while it's open, still holding the
+        sprite DMA's write address, `$2004`, that `ab_use_spr_w` drove a phase
+        before. In rustic6502, some of the counter's bits come out of that
+        phase cleared, so the netlist fetches from the wrong address, and
+        carries on from it. Which bits depends on the order rustic6502 settles
+        nodes in: its default (NMOS) model clears bits 13 and 11 of `$6F80`
+        (fetching `$C780` rather than `$EF80`), and its ideal switch model
+        clears bits 14, 13, 11, 9 and 8 (fetching `$8480`). Games fetch DMC
+        samples during sprite DMAs all the time, and NESdev documents those
+        fetches as reading the sample's next byte, so a real 2A03 doesn't do
+        this."""
+        for cycle in range(1, until):
+            if (
+                netlist[cycle].phi1["multiplexer:ab_use_pcm"]
+                and netlist[cycle - 1].phi2["multiplexer:ab_use_spr_w"]
+            ):
+                return cycle
+        return until
+
+    async def run_cpu(
+        self,
+        memory: bytes,
+        cycles: int,
+        stimulus: Sequence[PinChange] = (),
+        expected: Sequence[CycleSample] = (),
+        compare_from: int = 0,
+        probes: Sequence[Probe] | None = None,
+    ) -> tuple[list[BusCycle], Divergence | None]:
+        await self._power_on_registers()
+        try:
+            return await super().run_cpu(memory, cycles, stimulus, expected, compare_from, probes)
+        finally:
+            for handle, _, _ in self._forced:
+                handle.value = Release()
+            self._forced = []
+
+    async def _power_on_registers(self):
+        """Run `POWER_ON_PROGRAM` on the VHDL, which carries every register
+        over from the last run, to give them the values the netlist powers on
+        with."""
+        cpu = self.cpu
+        cpu.release_pins()
+        cpu.memory = bytearray(0x10000)
+        cpu.load(POWER_ON_ORIGIN, POWER_ON_PROGRAM)
+        cpu.set_vector(RESET_VECTOR, POWER_ON_ORIGIN)
+        await cpu.reset(self.RESET_CYCLES)
+        # Long enough for the frame counter to act on the last write
+        await cpu.cycles(WRITE_CYCLES * len(REGISTERS) + 24)
+
+    def _after_reset(self, expected: Sequence[CycleSample]):
+        """Give the latches no program can set the netlist's power-on values.
+
+        GHDL doesn't take a deposit into a signal a process drives cleanly,
+        so each one is forced instead, until the strobe that loads it has
+        been high for a phase: by then the process has worked out its next
+        value from the forced one, and releasing it leaves that."""
+        if not expected:
+            return
+        self._forced = []
+        for name, handle, strobe, path in self._power_on:
+            handle.value = Force(expected[0].phi1[name])
+            self._forced.append((handle, strobe, path))
+
+    def _phase_end(self, phase: int):
+        loaded = [forced for forced in self._forced if forced[1].value == 1]
+        self._releasing = {probe.name for _, _, path in loaded for probe in self.probes.values() if probe.path == path}
+        super()._phase_end(phase)
+        self._releasing = set()
+        for handle, _, _ in loaded:
+            handle.value = Release()
+        self._forced = [forced for forced in self._forced if forced not in loaded]
+
+    def _record(self, cycle: int, phase: int, differences: list[tuple[str, int | None, int | None]]):
+        compared = [difference for difference in differences if difference[0] not in self._releasing]
+        super()._record(cycle, phase, compared)
+
+    # region Checks
+
+    async def check_apu(self, seed: int, cycles: int, writes: int = 24) -> str | None:
+        """Write random values to every register, then run random reads and
+        writes of the APU's registers (`$4014` included, now and then), with
+        random delays between them, and compare everything for `cycles`
+        cycles. The CPU runs with interrupts masked."""
+        rng = random.Random(seed)
+        body: list[int] = []
+        for _ in range(writes):
+            body += register_access(rng) + delay(rng) * rng.randrange(2)
+        body += jump_here(self.code + len(body))
+        registers = random_registers(rng)
+        memory, setup = self.image(rng, 0x04, body, registers=registers)
+        return await self._run(memory, cycles, f"seed {seed}, {setup}, registers {_registers(registers)}")
+
+    async def check_frame_counter(self, mode: int, parity: int, cycles: int) -> str | None:
+        """Write `mode` to `$4017` an even or odd number of cycles after the
+        init block (`parity`), then loop, with the IRQ handler acknowledging
+        the frame interrupt, for `cycles` cycles."""
+        rng = random.Random(mode << 1 | parity)
+        body = [0xA5, 0x00] if parity else [0xEA]  # LDA $00 (3 cycles), or NOP (2)
+        body += [0xA9, mode, 0x8D, 0x17, 0x40, 0x58]  # LDA #mode, STA $4017, CLI
+        body += jump_here(self.code + len(body))
+        registers = dict(QUIET) | {0x4015: 0x0F, 0x4017: mode}
+        for address in (0x4000, 0x4004, 0x400C):
+            registers[address] = 0x0F  # count the length counters down, with a decaying envelope
+        for address in (0x4003, 0x4007, 0x400B, 0x400F):
+            registers[address] = 0x08  # length 254
+        registers[0x4008] = 0x7F
+        memory, setup = self._with_irq_handler(rng, body, registers)
+        return await self._run(memory, cycles, f"$4017={mode:02X}, parity {parity}, {setup}")
+
+    async def check_sprite_dma(self, seed: int, cycles: int = 600) -> str | None:
+        """Start a sprite DMA from a random page, with a random lead-in so it
+        starts on either APU phase, with a store, a read-modify-write or a
+        double write to `$4014`, and with the DMC fetching now and then."""
+        rng = random.Random(seed)
+        page = rng.randrange(0x100)
+        body = [0xEA] * rng.randrange(3) + [0xA5, 0x00] * rng.randrange(2)
+        match rng.randrange(4):
+            case 0:
+                body += [0xA9, page, 0x8D, 0x14, 0x40]  # LDA #page, STA $4014
+            case 1:
+                body += [0xA2, page, 0x8E, 0x14, 0x40]  # LDX #page, STX $4014
+            case 2:
+                body += [0xA2, 0x14, 0xA9, page, 0x9D, 0x00, 0x40]  # STA $4000,X
+            case _:
+                body += [0xEE, 0x14, 0x40]  # INC $4014: writes the page twice
+        # What the CPU tries to do while it's stalled
+        body += rng.choice([[0xAD, 0x00, 0x02], [0x8D, 0x00, 0x02], [0xEE, 0x00, 0x02], [0x48], [0x68], [0xEA]])
+        body += jump_here(self.code + len(body))
+        registers = dict(QUIET)
+        if seed % 2:
+            # The DMC, fetching at its fastest rate, with a long sample
+            registers |= {0x4010: 0x4F, 0x4012: rng.randrange(0x100), 0x4013: 0xFF, 0x4015: 0x10}
+        memory, setup = self.image(rng, 0x04, body, registers=registers)
+        return await self._run(memory, cycles, f"seed {seed}, page {page:02X}, {setup}")
+
+    async def check_dmc(self, seed: int, cycles: int) -> str | None:
+        """Play a random DMC sample, at a random fast rate, looped or not,
+        with its IRQ on or off, while the CPU runs random reads, writes and
+        read-modify-writes, so the fetches land on every kind of cycle. The
+        IRQ handler acknowledges its interrupt."""
+        rng = random.Random(seed)
+        body = [0x58]  # CLI
+        for _ in range(64):
+            body += rng.choice([
+                [0xAD, 0x00, 0x02], [0x8D, 0x00, 0x02], [0xEE, 0x00, 0x02], [0xA5, 0x10], [0x85, 0x10],
+                [0x48], [0x68], [0xEA], [0xAD, 0x15, 0x40], [0xAD, 0x16, 0x40], [0x20, *_after(self, body)],
+            ])  # fmt: skip
+        body += jump_here(self.code + len(body))
+        control = rng.choice([0x80, 0x40, 0xC0, 0x00]) | rng.randrange(12, 16)
+        registers = dict(QUIET) | {
+            0x4010: control, 0x4011: rng.randrange(0x80), 0x4012: rng.randrange(0x100),
+            0x4013: rng.randrange(4), 0x4015: 0x10,
+        }  # fmt: skip
+        memory, setup = self._with_irq_handler(rng, body, registers)
+        return await self._run(memory, cycles, f"seed {seed}, $4010={control:02X}, {setup}")
+
+    async def check_reset(self, seed: int, cycles: int, at: int) -> str | None:
+        """Run `check_apu`'s program, but pull /RES low for a few cycles at
+        cycle `at`, and compare everything after it too."""
+        rng = random.Random(seed)
+        body: list[int] = []
+        for _ in range(24):
+            body += register_access(rng) + delay(rng) * rng.randrange(2)
+        body += jump_here(self.code + len(body))
+        registers = random_registers(rng)
+        memory, setup = self.image(rng, 0x04, body, registers=registers)
+        stimulus = [PinChange(2 * at, "res", 0), PinChange(2 * at + 12, "res", 1)]
+        return await self._run(memory, cycles, f"seed {seed}, /RES at {at}, {setup}", stimulus)
+
+    # endregion
+
+    def _with_irq_handler(
+        self, rng: random.Random, body: list[int], registers: Mapping[int, int]
+    ) -> tuple[bytes, Setup]:
+        memory, setup = self.image(rng, 0x04, body, registers=registers)
+        image = bytearray(memory)
+        handler = mos_6502_netlist.HANDLER
+        image[handler : handler + len(IRQ_HANDLER)] = bytes(IRQ_HANDLER)
+        image[0xFFFE], image[0xFFFF] = handler & 0xFF, handler >> 8
+        return bytes(image), setup
+
+    async def _run(
+        self, memory: bytes, cycles: int, setup: str, stimulus: Sequence[PinChange] = ()
+    ) -> str | None:
+        netlist = self.run_netlist(memory, cycles, stimulus)
+        return await self.compare(memory, netlist, len(netlist), setup, stimulus)
+
+
+def _registers(registers: Mapping[int, int]) -> str:
+    return " ".join(f"{address & 0xFF:02X}={value:02X}" for address, value in registers.items())
+
+
+def _after(comparison: NetlistComparison, body: list[int]) -> list[int]:
+    """A JSR's operand: the instruction right after it, 3 bytes on."""
+    target = comparison.code + len(body) + 3
+    return [target & 0xFF, target >> 8]
+
+
+def _power_on_name(probe: Probe) -> str:
+    return f"power_on:{probe.path}"
+
+
+#: `POWER_ON`, traced under names of their own, since two of them share nodes
+POWER_ON_TRACE: list[Probe] = [replace(probe, name=_power_on_name(probe)) for probe, _ in POWER_ON]
+

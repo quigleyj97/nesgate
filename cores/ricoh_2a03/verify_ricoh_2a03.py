@@ -8,13 +8,20 @@ frame interrupt, and the register decoder's quirks.
 The 2A03's decimal mode is cut out, but the decimal adjust adders aren't
 built yet (see the `DAA` and `DSA` notes in the 6502 core), so that cut can't
 be seen on the bus yet.
+
+The netlist conformance tests at the end compare the whole chip with the
+Visual 2A03 netlist, as rustic6502 simulates it (see `netlist.py`).
 """
 
+import os
+from collections.abc import Awaitable, Callable, Iterable
 from typing import TYPE_CHECKING
 
 import cocotb
 
+from cores.mos_6502 import netlist as mos_6502_netlist
 from cores.mos_6502.harness import IRQ_VECTOR, RESET_VECTOR, BusCycle
+from cores.ricoh_2a03 import netlist
 from cores.ricoh_2a03.harness import Ricoh2A03Harness
 
 if TYPE_CHECKING:
@@ -306,3 +313,260 @@ async def test_no_debug_registers_without_dbg(dut: "DUT"):
     cpu.memory[0x4019] = 0x66
     await cpu.run_until_fetch(0x8016)
     assert cpu.memory[0x0200] == 0x77, f"$4018 read {cpu.memory[0x0200]:#04x} without DBG"
+
+
+# region Netlist conformance
+#
+# These compare the whole 2A03 with the transistor-level netlist of a real one
+# (Visual 2A03), as rustic6502 simulates it (see netlist.py): the pins every
+# cycle; the CPU core's control lines, buses and registers as the 6502's
+# netlist tests do; and the APU's clocks, strobes, registers, counters, LFSRs
+# and outputs, and the DMA controllers, every phase. They're skipped when
+# rustic6502 isn't on the PATH, or the netlist isn't there.
+
+#: How many random setups each opcode runs with. Set NETLIST_SEEDS to run more.
+NETLIST_SEEDS = int(os.getenv("NETLIST_SEEDS", "2"))
+#: How many random programs to run, and how many of each APU test. Set
+#: NETLIST_PROGRAMS to run more.
+NETLIST_PROGRAMS = int(os.getenv("NETLIST_PROGRAMS", "8"))
+NO_NETLIST = not netlist.available()
+NO_NETLIST_REASON = f"rustic6502 isn't on the PATH, or there's no netlist at {netlist.NETLIST}"
+
+
+def assert_no_divergence(failures: list[str], runs: int):
+    """Fail with the first line of each diverging run's report, then the first
+    run's whole report, if any run diverged. (Raised directly, since an assert
+    statement would print every report again.)"""
+    if failures:
+        summary = "\n".join(f"  {failure.splitlines()[0]}" for failure in failures)
+        raise AssertionError(
+            f"{len(failures)} of {runs} runs diverge from the netlist:\n{summary}\nThe first:\n{failures[0]}"
+        )
+
+
+async def check_runs(
+    dut: "DUT",
+    runs: Iterable[Callable[[netlist.Ricoh2A03Comparison], Awaitable[str | None]]],
+    probes: list[netlist.Probe] = netlist.PROBES,
+):
+    """Run each check, comparing `probes`, and fail if any run diverges."""
+    comparison = await netlist.Ricoh2A03Comparison.start(dut, probes)
+    failures = []
+    count = 0
+    for run in runs:
+        failure = await run(comparison)
+        count += 1
+        if failure is not None:
+            failures.append(failure)
+    assert_no_divergence(failures, count)
+
+
+# The opcode, program and stimulus tests run the CPU core as the 6502's do,
+# with the APU quiet, and compare the core and what connects it to the rest of
+# the chip (`netlist.CORE_PROBES`).
+
+
+@cocotb.skipif(NO_NETLIST, reason=NO_NETLIST_REASON)
+@cocotb.test()
+@cocotb.parametrize(
+    opcode=[cocotb.Param(opcode, mos_6502_netlist.opcode_name(opcode)) for opcode in mos_6502_netlist.COMPARED_OPCODES]
+)
+async def test_netlist_opcode(dut: "DUT", opcode: int):
+    """Each opcode matches the netlist with random registers, flags, operands
+    and memory, through the cycle after the next opcode fetch."""
+    await check_runs(
+        dut,
+        (lambda comparison, seed=seed: comparison.check_opcode(opcode, seed) for seed in range(NETLIST_SEEDS)),
+        netlist.CORE_PROBES,
+    )
+
+
+@cocotb.skipif(NO_NETLIST, reason=NO_NETLIST_REASON)
+@cocotb.test()
+async def test_netlist_decimal_mode(dut: "DUT"):
+    """ADC, SBC, and the unofficial opcodes that use the adder, with D set,
+    match the netlist: the 2A03's adder ignores D."""
+    await check_runs(
+        dut,
+        (
+            lambda comparison, opcode=opcode, seed=seed: comparison.check_opcode(opcode, seed, decimal=True)
+            for opcode in mos_6502_netlist.DECIMAL_OPCODES
+            for seed in range(NETLIST_SEEDS)
+        ),
+        netlist.CORE_PROBES,
+    )
+
+
+@cocotb.skipif(NO_NETLIST, reason=NO_NETLIST_REASON)
+@cocotb.test()
+async def test_netlist_programs(dut: "DUT"):
+    """Random programs match the netlist for 64 cycles after the prologue.
+    They read and write the APU's registers now and then, by chance."""
+    cycles = netlist.Ricoh2A03Comparison.prologue_cycles + 64
+    await check_runs(
+        dut,
+        (lambda comparison, seed=seed: comparison.check_program(seed, cycles) for seed in range(NETLIST_PROGRAMS)),
+        netlist.CORE_PROBES,
+    )
+
+
+#: The opcodes the stimulus tests run by default: NOP, a store, a
+#: read-modify-write, JSR, BRK, PLP, CLI and a branch. The CPU core is the
+#: 6502's, whose stimulus tests run every timing class, so these only check
+#: that the 2A03 passes its pins through the same way.
+RICOH_2A03_STIMULUS_OPCODES = [0xEA, 0x8D, 0xEE, 0x20, 0x00, 0x28, 0x58, 0xD0]
+
+
+def stimulus_opcodes() -> list[int]:
+    """`RICOH_2A03_STIMULUS_OPCODES`, unless NETLIST_STIMULUS_OPCODES is `all`
+    or a comma-separated list of opcodes in hex."""
+    choice = os.getenv("NETLIST_STIMULUS_OPCODES", "")
+    if choice == "all":
+        return mos_6502_netlist.COMPARED_OPCODES
+    if choice:
+        return [int(opcode, 16) for opcode in choice.split(",")]
+    return RICOH_2A03_STIMULUS_OPCODES
+
+
+STIMULUS_OPCODES = [cocotb.Param(opcode, mos_6502_netlist.opcode_name(opcode)) for opcode in stimulus_opcodes()]
+#: The half-cycles a stimulus starts at, from the opcode fetch: every
+#: half-cycle of the longest instruction (8 cycles)
+STIMULUS_OFFSETS = range(16)
+#: N, V, Z, C and I
+FLAGS = 0b1100_0111
+I_FLAG = 0b0000_0100
+
+
+async def check_stimulus(
+    dut: "DUT",
+    opcode: int,
+    changes: Callable[[int], list[netlist.PinChange]],
+    cycles: int,
+    interrupt_disable: bool | None = None,
+    offsets: Iterable[int] = STIMULUS_OFFSETS,
+):
+    """Run `opcode` with `changes(offset)` driving the pins at each offset,
+    for `cycles` cycles from its fetch, and fail if any run diverges from the
+    netlist. N, V, Z, C and I are set at odd offsets and clear at even ones
+    (a branch runs both), unless `interrupt_disable` sets or clears I."""
+    runs = []
+    for offset in offsets:
+        settings = [0, FLAGS] if mos_6502_netlist.is_branch(opcode) else [FLAGS if offset % 2 else 0]
+        for variant, p in enumerate(settings):
+            if interrupt_disable is not None:
+                p = p | I_FLAG if interrupt_disable else p & ~I_FLAG
+            runs.append(
+                lambda comparison, seed=2 * offset + variant, p=p, offset=offset: comparison.check_stimulus(
+                    opcode, seed, p, changes(offset), cycles
+                )
+            )
+    await check_runs(dut, runs, netlist.CORE_PROBES)
+
+
+@cocotb.skipif(NO_NETLIST, reason=NO_NETLIST_REASON)
+@cocotb.test()
+@cocotb.parametrize(opcode=STIMULUS_OPCODES)
+async def test_netlist_nmi(dut: "DUT", opcode: int):
+    """/NMI goes low for 4 cycles: the NMI is taken at the same point, with
+    the same sequence, as on the netlist."""
+    await check_stimulus(
+        dut, opcode, lambda k: [netlist.PinChange(k, "nmi", 0), netlist.PinChange(k + 8, "nmi", 1)], cycles=24
+    )
+
+
+@cocotb.skipif(NO_NETLIST, reason=NO_NETLIST_REASON)
+@cocotb.test()
+@cocotb.parametrize(opcode=STIMULUS_OPCODES)
+async def test_netlist_irq(dut: "DUT", opcode: int):
+    """/IRQ goes low and stays low, with I clear: the IRQ is taken at the same
+    point as on the netlist."""
+    await check_stimulus(dut, opcode, lambda k: [netlist.PinChange(k, "irq", 0)], cycles=24, interrupt_disable=False)
+
+
+@cocotb.skipif(NO_NETLIST, reason=NO_NETLIST_REASON)
+@cocotb.test()
+@cocotb.parametrize(opcode=STIMULUS_OPCODES)
+async def test_netlist_res(dut: "DUT", opcode: int):
+    """/RES goes low for 4 cycles: the CPU, and the chip around it, do the
+    same while /RES is held, and run the same reset sequence, as the
+    netlist."""
+    await check_stimulus(
+        dut,
+        opcode,
+        lambda k: [netlist.PinChange(k, "res", 0), netlist.PinChange(k + 8 + k % 2, "res", 1)],
+        cycles=36,
+    )
+
+
+# The APU and DMA tests compare everything (`netlist.PROBES`), except the
+# frame counter's, which compare what the frame counter drives
+# (`netlist.FRAME_PROBES`).
+
+
+@cocotb.skipif(NO_NETLIST, reason=NO_NETLIST_REASON)
+@cocotb.test()
+async def test_netlist_apu(dut: "DUT"):
+    """Random values in every register, then random register reads and
+    writes, with delays between them: the APU's registers, counters, LFSRs
+    and outputs match the netlist's every phase for 6000 cycles."""
+    await check_runs(dut, (
+        lambda comparison, seed=seed: comparison.check_apu(seed, cycles=6000) for seed in range(NETLIST_PROGRAMS)
+    ))
+
+
+#: Each `$4017` mode, and how long to run it for: a whole frame and the
+#: interrupt handler for the 4-step sequence with its interrupt, and a whole
+#: frame for the 5-step one. The modes that only differ in the interrupt
+#: inhibit run past their first quarter frame.
+FRAME_MODES = {0x00: 30100, 0x80: 37400, 0x40: 8000, 0xC0: 8000}
+
+
+@cocotb.skipif(NO_NETLIST, reason=NO_NETLIST_REASON)
+@cocotb.test()
+@cocotb.parametrize(mode=[cocotb.Param(mode, f"{mode:02X}") for mode in FRAME_MODES], parity=[0, 1])
+async def test_netlist_frame_counter(dut: "DUT", mode: int, parity: int):
+    """A write of `mode` to `$4017` on an even or odd cycle: the frame
+    counter resets, steps the length counters, envelopes, linear counter and
+    sweep counters, and raises its interrupt, on the same cycles as the
+    netlist's."""
+    await check_runs(
+        dut,
+        [lambda comparison: comparison.check_frame_counter(mode, parity, cycles=FRAME_MODES[mode])],
+        netlist.FRAME_PROBES,
+    )
+
+
+@cocotb.skipif(NO_NETLIST, reason=NO_NETLIST_REASON)
+@cocotb.test()
+async def test_netlist_sprite_dma(dut: "DUT"):
+    """Sprite DMAs started on either APU phase, by different instructions,
+    with the DMC fetching during half of them: the CPU stalls, and the DMA
+    reads and writes, on the same cycles as on the netlist."""
+    await check_runs(dut, (
+        lambda comparison, seed=seed: comparison.check_sprite_dma(seed) for seed in range(NETLIST_PROGRAMS)
+    ))
+
+
+@cocotb.skipif(NO_NETLIST, reason=NO_NETLIST_REASON)
+@cocotb.test()
+async def test_netlist_dmc(dut: "DUT"):
+    """DMC samples played while the CPU runs random instructions: the DMC's
+    fetches stall the CPU, land on the same cycles, and raise the same
+    interrupts, as on the netlist."""
+    await check_runs(dut, (
+        lambda comparison, seed=seed: comparison.check_dmc(seed, cycles=3000) for seed in range(NETLIST_PROGRAMS)
+    ))
+
+
+@cocotb.skipif(NO_NETLIST, reason=NO_NETLIST_REASON)
+@cocotb.test()
+async def test_netlist_apu_reset(dut: "DUT"):
+    """/RES goes low for 6 cycles in the middle of `test_netlist_apu`'s
+    programs: the APU resets what the netlist's does, and keeps the rest."""
+    await check_runs(dut, (
+        lambda comparison, seed=seed: comparison.check_reset(seed, cycles=3000, at=1000 + 97 * seed)
+        for seed in range(NETLIST_PROGRAMS)
+    ))
+
+
+# endregion
