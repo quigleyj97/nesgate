@@ -47,7 +47,7 @@ Reference: @ref ricoh_2c02
 
 To-do:
 - [ ] Data reader
-  - [ ] pattern_address_register
+  - [x] pattern_address_register
   - [ ] ppu_address_multiplexer
 - [ ] Sprites
   - [ ] oam
