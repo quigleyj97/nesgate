@@ -27,6 +27,10 @@ jobs:
         pip install pipenv
         # --dev for Ruff, Pyright, and Copra (DUT type stubs), which synth uses.
         pipenv install --deploy --dev
+    # rustic6502 simulates the 6502 and 2A03 netlists for the netlist
+    # conformance tests, which are skipped without it.
+    - name: Install rustic6502
+      run: cargo install --locked --git https://github.com/quigleyj97/rustic6502.git
     - name: Set up OSS CAD Suite
       uses: ./.github/actions/setup-oss-cad-suite
       with:
