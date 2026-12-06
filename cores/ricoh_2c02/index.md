@@ -43,28 +43,6 @@ Reference: @ref ricoh_2c02
     - [x] @ref color_ram
     - [x] @ref video_generator
 
-## Documentation
-
-To-do:
-- [ ] Data reader
-  - [x] pattern_address_register
-  - [ ] ppu_address_multiplexer
-- [ ] Sprites
-  - [ ] oam
-  - [ ] object_fifo
-  - [ ] sprite_comparator
-  - [ ] sprite_evaluation
-  - [ ] sprite_lane
-  - [ ] sprite_unit
-- [ ] Video
-  - [ ] color_ram
-  - [ ] picture_multiplexer
-  - [ ] sprite_zero_hit
-  - [ ] video_generator
-- [ ] VRAM
-  - [ ] read_buffer
-  - [ ] vram_controller
-
 ## Not implemented
 
 - [ ] Video DAC
