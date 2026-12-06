@@ -1,0 +1,49 @@
+name: Verify
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Lint, test and check
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v4
+    - name: Set up Python 3.12
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+    # Install the Python deps before OSS CAD Suite goes on the PATH, so
+    # pipenv builds its venv from setup-python's interpreter, not the suite's.
+    - name: Install pipenv
+      run: |
+        pip install pipenv
+        # --dev for Ruff, Pyright, and Copra (DUT type stubs), which verify uses.
+        pipenv install --deploy --dev
+    # rustic6502 simulates the 6502 and 2A03 netlists for the netlist
+    # conformance tests, which are skipped without it.
+    - name: Install rustic6502
+      run: cargo install --locked --git https://github.com/quigleyj97/rustic6502.git
+    - name: Set up OSS CAD Suite
+      uses: ./.github/actions/setup-oss-cad-suite
+      with:
+        github-token: ${{ secrets.GITHUB_TOKEN }}
+    - name: Run verification
+      env:
+        # The suite sets VIRTUAL_ENV to itself; make pipenv use its own venv.
+        PIPENV_IGNORE_VIRTUALENVS: "1"
+      run: pipenv run "`pwd`/verify"
+    - name: Publish Test Report
+      uses: ctrf-io/github-test-reporter@v1
+      with:
+        report-path: './build/results.json'
+        suite-folded-report: true
+        group-by: "suite"
+      if: always()

@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # Check that every entity in this core analyzes and synthesizes on its own.
-# Run by `synth` after every core has been imported. $1 is the build directory.
+# Run by `verify` after every core has been imported. $1 is the build directory.
 
 set -e
 

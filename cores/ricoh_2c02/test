@@ -3,6 +3,8 @@
 set -x
 set -e
 
+source $1/util/testbench.sh
+
 T=./cores/ricoh_2c02/timing
 R=./cores/ricoh_2c02/registers
 S=./cores/ricoh_2c02/sprites
@@ -37,43 +39,43 @@ RICOH_2C02=(
 
 pushd $1
 # Timing
-python -m util.run_cocotb pixel_clock cores.ricoh_2c02.timing.verify_pixel_clock $T/pixel_clock.vhdl
-python -m util.run_cocotb hv_counter cores.ricoh_2c02.timing.verify_hv_counter $T/hv_counter.vhdl
-python -m util.run_cocotb hv_decoder cores.ricoh_2c02.timing.verify_hv_decoder $T/hv_decoder.vhdl
-python -m util.run_cocotb ppu_timing_generator cores.ricoh_2c02.timing.verify_ppu_timing_generator $T/ppu_timing_generator.vhdl
-python -m util.run_cocotb frame_timing cores.ricoh_2c02.timing.verify_frame_timing "${FRAME_TIMING[@]}"
-python -m util.run_cocotb vblank_interrupt cores.ricoh_2c02.timing.verify_vblank_interrupt $T/vblank_interrupt.vhdl
+testbench pixel_clock cores.ricoh_2c02.timing.verify_pixel_clock $T/pixel_clock.vhdl
+testbench hv_counter cores.ricoh_2c02.timing.verify_hv_counter $T/hv_counter.vhdl
+testbench hv_decoder cores.ricoh_2c02.timing.verify_hv_decoder $T/hv_decoder.vhdl
+testbench ppu_timing_generator cores.ricoh_2c02.timing.verify_ppu_timing_generator $T/ppu_timing_generator.vhdl
+testbench frame_timing cores.ricoh_2c02.timing.verify_frame_timing "${FRAME_TIMING[@]}"
+testbench vblank_interrupt cores.ricoh_2c02.timing.verify_vblank_interrupt $T/vblank_interrupt.vhdl
 
 # Registers
-python -m util.run_cocotb ppu_register_decoder cores.ricoh_2c02.registers.verify_ppu_register_decoder $R/ppu_register_decoder.vhdl
-python -m util.run_cocotb control_registers cores.ricoh_2c02.registers.verify_control_registers $R/control_registers.vhdl
-python -m util.run_cocotb clipper cores.ricoh_2c02.registers.verify_clipper $R/clipper.vhdl
+testbench ppu_register_decoder cores.ricoh_2c02.registers.verify_ppu_register_decoder $R/ppu_register_decoder.vhdl
+testbench control_registers cores.ricoh_2c02.registers.verify_control_registers $R/control_registers.vhdl
+testbench clipper cores.ricoh_2c02.registers.verify_clipper $R/clipper.vhdl
 
 # Sprites
-python -m util.run_cocotb oam cores.ricoh_2c02.sprites.verify_oam $S/oam.vhdl
-python -m util.run_cocotb sprite_comparator cores.ricoh_2c02.sprites.verify_sprite_comparator $S/sprite_comparator.vhdl
-python -m util.run_cocotb sprite_evaluation cores.ricoh_2c02.sprites.verify_sprite_evaluation $S/sprite_comparator.vhdl $S/sprite_evaluation.vhdl
-python -m util.run_cocotb sprite_lane cores.ricoh_2c02.sprites.verify_sprite_lane $S/sprite_lane.vhdl
-python -m util.run_cocotb object_fifo cores.ricoh_2c02.sprites.verify_object_fifo $S/sprite_lane.vhdl $S/object_fifo.vhdl
-python -m util.run_cocotb sprite_unit cores.ricoh_2c02.sprites.verify_sprite_unit "${SPRITES[@]}"
+testbench oam cores.ricoh_2c02.sprites.verify_oam $S/oam.vhdl
+testbench sprite_comparator cores.ricoh_2c02.sprites.verify_sprite_comparator $S/sprite_comparator.vhdl
+testbench sprite_evaluation cores.ricoh_2c02.sprites.verify_sprite_evaluation $S/sprite_comparator.vhdl $S/sprite_evaluation.vhdl
+testbench sprite_lane cores.ricoh_2c02.sprites.verify_sprite_lane $S/sprite_lane.vhdl
+testbench object_fifo cores.ricoh_2c02.sprites.verify_object_fifo $S/sprite_lane.vhdl $S/object_fifo.vhdl
+testbench sprite_unit cores.ricoh_2c02.sprites.verify_sprite_unit "${SPRITES[@]}"
 
 # Data reader
-python -m util.run_cocotb scroll_registers cores.ricoh_2c02.data_reader.verify_scroll_registers $D/scroll_registers.vhdl
-python -m util.run_cocotb tile_counters cores.ricoh_2c02.data_reader.verify_tile_counters $D/tile_counters.vhdl
-python -m util.run_cocotb pattern_address_register cores.ricoh_2c02.data_reader.verify_pattern_address_register $D/pattern_address_register.vhdl
-python -m util.run_cocotb ppu_address_multiplexer cores.ricoh_2c02.data_reader.verify_ppu_address_multiplexer $D/ppu_address_multiplexer.vhdl
-python -m util.run_cocotb background_color cores.ricoh_2c02.data_reader.verify_background_color $D/background_color.vhdl
+testbench scroll_registers cores.ricoh_2c02.data_reader.verify_scroll_registers $D/scroll_registers.vhdl
+testbench tile_counters cores.ricoh_2c02.data_reader.verify_tile_counters $D/tile_counters.vhdl
+testbench pattern_address_register cores.ricoh_2c02.data_reader.verify_pattern_address_register $D/pattern_address_register.vhdl
+testbench ppu_address_multiplexer cores.ricoh_2c02.data_reader.verify_ppu_address_multiplexer $D/ppu_address_multiplexer.vhdl
+testbench background_color cores.ricoh_2c02.data_reader.verify_background_color $D/background_color.vhdl
 
 # VRAM
-python -m util.run_cocotb vram_controller cores.ricoh_2c02.vram.verify_vram_controller $M/vram_controller.vhdl
-python -m util.run_cocotb read_buffer cores.ricoh_2c02.vram.verify_read_buffer $M/read_buffer.vhdl
+testbench vram_controller cores.ricoh_2c02.vram.verify_vram_controller $M/vram_controller.vhdl
+testbench read_buffer cores.ricoh_2c02.vram.verify_read_buffer $M/read_buffer.vhdl
 
 # Video
-python -m util.run_cocotb picture_multiplexer cores.ricoh_2c02.video.verify_picture_multiplexer $V/picture_multiplexer.vhdl
-python -m util.run_cocotb sprite_zero_hit cores.ricoh_2c02.video.verify_sprite_zero_hit $V/sprite_zero_hit.vhdl
-python -m util.run_cocotb color_ram cores.ricoh_2c02.video.verify_color_ram $V/color_ram.vhdl
-python -m util.run_cocotb video_generator cores.ricoh_2c02.video.verify_video_generator $V/video_generator.vhdl
+testbench picture_multiplexer cores.ricoh_2c02.video.verify_picture_multiplexer $V/picture_multiplexer.vhdl
+testbench sprite_zero_hit cores.ricoh_2c02.video.verify_sprite_zero_hit $V/sprite_zero_hit.vhdl
+testbench color_ram cores.ricoh_2c02.video.verify_color_ram $V/color_ram.vhdl
+testbench video_generator cores.ricoh_2c02.video.verify_video_generator $V/video_generator.vhdl
 
 # The whole chip
-python -m util.run_cocotb ricoh_2c02 cores.ricoh_2c02.verify_ricoh_2c02 "${RICOH_2C02[@]}"
+testbench ricoh_2c02 cores.ricoh_2c02.verify_ricoh_2c02 "${RICOH_2C02[@]}"
 popd

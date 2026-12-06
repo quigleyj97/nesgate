@@ -10,8 +10,8 @@ permissions:
   contents: read
 
 jobs:
-  build:
-    name: Build and test
+  synthesize:
+    name: Synthesize
     runs-on: ubuntu-latest
 
     steps:
@@ -25,12 +25,7 @@ jobs:
     - name: Install pipenv
       run: |
         pip install pipenv
-        # --dev for Ruff, Pyright, and Copra (DUT type stubs), which synth uses.
-        pipenv install --deploy --dev
-    # rustic6502 simulates the 6502 and 2A03 netlists for the netlist
-    # conformance tests, which are skipped without it.
-    - name: Install rustic6502
-      run: cargo install --locked --git https://github.com/quigleyj97/rustic6502.git
+        pipenv install --deploy
     - name: Set up OSS CAD Suite
       uses: ./.github/actions/setup-oss-cad-suite
       with:
@@ -40,13 +35,6 @@ jobs:
         # The suite sets VIRTUAL_ENV to itself; make pipenv use its own venv.
         PIPENV_IGNORE_VIRTUALENVS: "1"
       run: pipenv run "`pwd`/synth"
-    - name: Publish Test Report
-      uses: ctrf-io/github-test-reporter@v1
-      with:
-        report-path: './build/results.json'
-        suite-folded-report: true
-        group-by: "suite"
-      if: always()
     - name: Upload bitstream
       uses: actions/upload-artifact@v4
       with:

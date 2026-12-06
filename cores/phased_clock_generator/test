@@ -3,6 +3,8 @@
 set -x
 set -e
 
+source $1/util/testbench.sh
+
 pushd $1
-python -m util.run_cocotb phased_clock_generator cores.phased_clock_generator ./cores/phased_clock_generator/core.vhdl
+testbench phased_clock_generator cores.phased_clock_generator ./cores/phased_clock_generator/core.vhdl
 popd

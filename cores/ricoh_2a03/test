@@ -3,6 +3,8 @@
 set -x
 set -e
 
+source $1/util/testbench.sh
+
 # The 6502 sources the 2A03 is built from, in the order they're analyzed
 MOS_6502=(
     ./cores/mos_6502/alu/alu.vhdl
@@ -55,34 +57,34 @@ RICOH_2A03=(
 
 pushd $1
 # The CPU clock
-python -m util.run_cocotb cpu_clock cores.ricoh_2a03.verify_cpu_clock ./cores/ricoh_2a03/cpu_clock.vhdl
+testbench cpu_clock cores.ricoh_2a03.verify_cpu_clock ./cores/ricoh_2a03/cpu_clock.vhdl
 
 # The APU
-python -m util.run_cocotb apu_counter cores.ricoh_2a03.apu.verify_apu_counter ./cores/ricoh_2a03/apu/apu_counter.vhdl
-python -m util.run_cocotb aclk_generator cores.ricoh_2a03.apu.verify_aclk_generator ./cores/ricoh_2a03/apu/aclk_generator.vhdl
-python -m util.run_cocotb frame_counter cores.ricoh_2a03.apu.verify_frame_counter ./cores/ricoh_2a03/apu/frame_counter.vhdl
-python -m util.run_cocotb length_decoder cores.ricoh_2a03.apu.verify_length_decoder ./cores/ricoh_2a03/apu/length_decoder.vhdl
-python -m util.run_cocotb length_counter cores.ricoh_2a03.apu.verify_length_counter ./cores/ricoh_2a03/apu/apu_counter.vhdl ./cores/ricoh_2a03/apu/length_counter.vhdl
-python -m util.run_cocotb envelope_unit cores.ricoh_2a03.apu.verify_envelope_unit ./cores/ricoh_2a03/apu/apu_counter.vhdl ./cores/ricoh_2a03/apu/apu_counter.vhdl ./cores/ricoh_2a03/apu/envelope_unit.vhdl
+testbench apu_counter cores.ricoh_2a03.apu.verify_apu_counter ./cores/ricoh_2a03/apu/apu_counter.vhdl
+testbench aclk_generator cores.ricoh_2a03.apu.verify_aclk_generator ./cores/ricoh_2a03/apu/aclk_generator.vhdl
+testbench frame_counter cores.ricoh_2a03.apu.verify_frame_counter ./cores/ricoh_2a03/apu/frame_counter.vhdl
+testbench length_decoder cores.ricoh_2a03.apu.verify_length_decoder ./cores/ricoh_2a03/apu/length_decoder.vhdl
+testbench length_counter cores.ricoh_2a03.apu.verify_length_counter ./cores/ricoh_2a03/apu/apu_counter.vhdl ./cores/ricoh_2a03/apu/length_counter.vhdl
+testbench envelope_unit cores.ricoh_2a03.apu.verify_envelope_unit ./cores/ricoh_2a03/apu/apu_counter.vhdl ./cores/ricoh_2a03/apu/apu_counter.vhdl ./cores/ricoh_2a03/apu/envelope_unit.vhdl
 
 # Square 0
-python -m util.run_cocotb square_channel cores.ricoh_2a03.apu.verify_square_channel ./cores/ricoh_2a03/apu/apu_counter.vhdl ./cores/ricoh_2a03/apu/apu_counter.vhdl ./cores/ricoh_2a03/apu/envelope_unit.vhdl ./cores/ricoh_2a03/apu/square_channel.vhdl
+testbench square_channel cores.ricoh_2a03.apu.verify_square_channel ./cores/ricoh_2a03/apu/apu_counter.vhdl ./cores/ricoh_2a03/apu/apu_counter.vhdl ./cores/ricoh_2a03/apu/envelope_unit.vhdl ./cores/ricoh_2a03/apu/square_channel.vhdl
 # Square 1, whose sweep subtracts one less
-python -m util.run_cocotb square_channel cores.ricoh_2a03.apu.verify_square_channel -gnegate_carry_DEC=true ./cores/ricoh_2a03/apu/apu_counter.vhdl ./cores/ricoh_2a03/apu/apu_counter.vhdl ./cores/ricoh_2a03/apu/envelope_unit.vhdl ./cores/ricoh_2a03/apu/square_channel.vhdl
-python -m util.run_cocotb triangle_channel cores.ricoh_2a03.apu.verify_triangle_channel ./cores/ricoh_2a03/apu/apu_counter.vhdl ./cores/ricoh_2a03/apu/triangle_channel.vhdl
-python -m util.run_cocotb noise_channel cores.ricoh_2a03.apu.verify_noise_channel ./cores/ricoh_2a03/apu/apu_counter.vhdl ./cores/ricoh_2a03/apu/apu_counter.vhdl ./cores/ricoh_2a03/apu/envelope_unit.vhdl ./cores/ricoh_2a03/apu/noise_channel.vhdl
-python -m util.run_cocotb dpcm_channel cores.ricoh_2a03.apu.verify_dpcm_channel ./cores/ricoh_2a03/apu/apu_counter.vhdl ./cores/ricoh_2a03/apu/dpcm_channel.vhdl
+testbench square_channel cores.ricoh_2a03.apu.verify_square_channel -gnegate_carry_DEC=true ./cores/ricoh_2a03/apu/apu_counter.vhdl ./cores/ricoh_2a03/apu/apu_counter.vhdl ./cores/ricoh_2a03/apu/envelope_unit.vhdl ./cores/ricoh_2a03/apu/square_channel.vhdl
+testbench triangle_channel cores.ricoh_2a03.apu.verify_triangle_channel ./cores/ricoh_2a03/apu/apu_counter.vhdl ./cores/ricoh_2a03/apu/triangle_channel.vhdl
+testbench noise_channel cores.ricoh_2a03.apu.verify_noise_channel ./cores/ricoh_2a03/apu/apu_counter.vhdl ./cores/ricoh_2a03/apu/apu_counter.vhdl ./cores/ricoh_2a03/apu/envelope_unit.vhdl ./cores/ricoh_2a03/apu/noise_channel.vhdl
+testbench dpcm_channel cores.ricoh_2a03.apu.verify_dpcm_channel ./cores/ricoh_2a03/apu/apu_counter.vhdl ./cores/ricoh_2a03/apu/dpcm_channel.vhdl
 
 # Registers and I/O
-python -m util.run_cocotb register_decoder cores.ricoh_2a03.registers.verify_register_decoder ./cores/ricoh_2a03/registers/register_decoder.vhdl
-python -m util.run_cocotb io_ports cores.ricoh_2a03.registers.verify_io_ports ./cores/ricoh_2a03/registers/io_ports.vhdl
-python -m util.run_cocotb debug_registers cores.ricoh_2a03.registers.verify_debug_registers ./cores/ricoh_2a03/registers/debug_registers.vhdl
+testbench register_decoder cores.ricoh_2a03.registers.verify_register_decoder ./cores/ricoh_2a03/registers/register_decoder.vhdl
+testbench io_ports cores.ricoh_2a03.registers.verify_io_ports ./cores/ricoh_2a03/registers/io_ports.vhdl
+testbench debug_registers cores.ricoh_2a03.registers.verify_debug_registers ./cores/ricoh_2a03/registers/debug_registers.vhdl
 
 # DMA
-python -m util.run_cocotb sprite_dma cores.ricoh_2a03.dma.verify_sprite_dma ./cores/ricoh_2a03/apu/apu_counter.vhdl ./cores/ricoh_2a03/dma/sprite_dma.vhdl
-python -m util.run_cocotb address_multiplexer cores.ricoh_2a03.dma.verify_address_multiplexer ./cores/ricoh_2a03/dma/address_multiplexer.vhdl
-python -m util.run_cocotb dma_buffer cores.ricoh_2a03.dma.verify_dma_buffer ./cores/ricoh_2a03/dma/dma_buffer.vhdl
+testbench sprite_dma cores.ricoh_2a03.dma.verify_sprite_dma ./cores/ricoh_2a03/apu/apu_counter.vhdl ./cores/ricoh_2a03/dma/sprite_dma.vhdl
+testbench address_multiplexer cores.ricoh_2a03.dma.verify_address_multiplexer ./cores/ricoh_2a03/dma/address_multiplexer.vhdl
+testbench dma_buffer cores.ricoh_2a03.dma.verify_dma_buffer ./cores/ricoh_2a03/dma/dma_buffer.vhdl
 
 # The whole chip, running programs
-python -m util.run_cocotb ricoh_2a03 cores.ricoh_2a03.verify_ricoh_2a03 "${MOS_6502[@]}" "${RICOH_2A03[@]}"
+testbench ricoh_2a03 cores.ricoh_2a03.verify_ricoh_2a03 "${MOS_6502[@]}" "${RICOH_2A03[@]}"
 popd

@@ -3,6 +3,8 @@
 set -x
 set -e
 
+source $1/util/testbench.sh
+
 pushd $1
-python -m util.run_cocotb blinky cores.blinky ./cores/clock_divider/clock_divider.vhdl ./cores/blinky/core.vhdl
+testbench blinky cores.blinky ./cores/clock_divider/clock_divider.vhdl ./cores/blinky/core.vhdl
 popd

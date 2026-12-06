@@ -27,21 +27,25 @@ def run_cocotb_test(
     from the GENERIC_<name> environment variable."""
     generics = generics or {}
     build_name = "-".join([toplevel_name, *(f"{name}_{value}" for name, value in generics.items())])
+    build_dir = root_path / "build" / build_name
     runner = get_runner(sim)
     runner.build(
         sources=sources,
         hdl_toplevel=toplevel_name,
-        build_dir=root_path / "build" / build_name,
+        build_dir=build_dir,
         parameters=generics,
     )
 
-    # Copra's autostub module runs first and writes typings/<toplevel>.pyi.
+    # Copra's autostub module runs first and writes the stub into the build
+    # directory. It's moved into typings/ after, in one step, since `verify`
+    # runs testbenches in parallel and two variants of a toplevel would
+    # otherwise write typings/<toplevel>.pyi at once.
     test_modules = [test_name]
     extra_env = {f"GENERIC_{name}": value for name, value in generics.items()}
-    stub = stub_dir / f"{toplevel_name}.pyi"
+    stub = build_dir / f"{toplevel_name}.pyi"
     if write_stubs:
         test_modules.insert(0, "copra.integration.autostub")
-        extra_env |= {"COPRA_STUB_DIR": str(stub_dir), "COPRA_STUB_FILENAME": stub.name}
+        extra_env |= {"COPRA_STUB_DIR": str(build_dir), "COPRA_STUB_FILENAME": stub.name}
 
     results_xml = runner.test(
         hdl_toplevel=toplevel_name,
@@ -52,9 +56,11 @@ def run_cocotb_test(
 
     if write_stubs:
         restore_casing(stub, sources)
+        stub_dir.mkdir(exist_ok=True)
+        stub.replace(stub_dir / stub.name)
 
     # Outside pytest, runner.test() only fails if the simulator does, not if a
-    # test does, so check the results here. Otherwise `test` and `synth` carry
+    # test does, so check the results here. Otherwise `test` and `verify` carry
     # on with failing tests.
     num_tests, num_failed = get_results(results_xml)
     if num_failed:

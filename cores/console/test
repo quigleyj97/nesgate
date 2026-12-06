@@ -3,6 +3,8 @@
 set -x
 set -e
 
+source $1/util/testbench.sh
+
 # The 6502 sources the 2A03 is built from, in the order they're analyzed
 MOS_6502=(
     ./cores/mos_6502/alu/alu.vhdl
@@ -88,13 +90,13 @@ C=./cores/console
 MOTHERBOARD=("${MOS_6502[@]}" "${RICOH_2A03[@]}" "${RICOH_2C02[@]}" $C/motherboard.vhdl)
 
 pushd $1
-python -m util.run_cocotb nrom cores.console.verify_nrom $C/nrom.vhdl
+testbench nrom cores.console.verify_nrom $C/nrom.vhdl
 # NROM-128, with horizontal mirroring
-python -m util.run_cocotb nrom cores.console.verify_nrom -gnrom_256=false -ghorizontal_mirroring=true $C/nrom.vhdl
-python -m util.run_cocotb standard_controller cores.console.verify_standard_controller $C/standard_controller.vhdl
-python -m util.run_cocotb ntsc_palette cores.console.verify_ntsc_palette $C/ntsc_palette.vhdl
-python -m util.run_cocotb frame_capture cores.console.verify_frame_capture $C/frame_capture.vhdl
-python -m util.run_cocotb motherboard cores.console.verify_motherboard "${MOTHERBOARD[@]}"
-python -m util.run_cocotb console cores.console.verify_console "${MOTHERBOARD[@]}" $C/nrom.vhdl $C/console.vhdl
-python -m util.run_cocotb console cores.console.verify_console -gnrom_256=false -ghorizontal_mirroring=true "${MOTHERBOARD[@]}" $C/nrom.vhdl $C/console.vhdl
+testbench nrom cores.console.verify_nrom -gnrom_256=false -ghorizontal_mirroring=true $C/nrom.vhdl
+testbench standard_controller cores.console.verify_standard_controller $C/standard_controller.vhdl
+testbench ntsc_palette cores.console.verify_ntsc_palette $C/ntsc_palette.vhdl
+testbench frame_capture cores.console.verify_frame_capture $C/frame_capture.vhdl
+testbench motherboard cores.console.verify_motherboard "${MOTHERBOARD[@]}"
+testbench console cores.console.verify_console "${MOTHERBOARD[@]}" $C/nrom.vhdl $C/console.vhdl
+testbench console cores.console.verify_console -gnrom_256=false -ghorizontal_mirroring=true "${MOTHERBOARD[@]}" $C/nrom.vhdl $C/console.vhdl
 popd

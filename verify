@@ -1,0 +1,63 @@
+#!/bin/bash
+
+# Verify the design: lint the Python, run every core's testbenches (in
+# parallel), type-check the testbenches, then check that every entity analyzes
+# and synthesizes on its own. Needs the dev packages (`pipenv install --dev`),
+# so run it with `pipenv run ./verify`. It wipes build/ first; run `synth`
+# after it, not before, to keep the bitstream.
+#
+# TEST_JOBS sets how many testbenches run at once (default: one per CPU).
+
+set -x
+set -e
+
+source util/common.sh
+
+rm -rf $BUILD_DIR
+mkdir -p $BUILD_DIR
+
+# Lint the Python testbenches and tooling first, since it's fast.
+ruff check .
+
+start_tests=$(date +%s)
+
+# Collect every core's testbenches (see util/testbench.sh), then run them all
+# in parallel. They don't need the build library: each one builds its own.
+export TESTBENCH_JOBS=$BUILD_DIR/testbenches.txt
+: > $TESTBENCH_JOBS
+for core in "${CORES[@]}"; do
+    pushd $core
+    ./test $BASE_DIR
+    popd
+done
+unset TESTBENCH_JOBS
+
+# Merge the results even if a testbench failed, so CI can report them
+tests_status=0
+python -m util.run_testbenches $BUILD_DIR/testbenches.txt || tests_status=$?
+
+end_tests=$(date +%s)
+
+shopt -s nullglob
+python -m util.merge_test_results $start_tests $end_tests $BUILD_DIR/*/results.xml
+if [ $tests_status -ne 0 ]; then
+    exit $tests_status
+fi
+
+# Type-check the testbenches, as Pylance does. This has to come after the tests,
+# which write the DUT type stubs in typings/.
+pyright
+
+# Analyze and synthesize every entity on its own, including ones the toplevel
+# doesn't use yet. Check every core before failing, so all problems are listed.
+analyze_cores
+failed_cores=()
+for core in "${CORES[@]}"; do
+    if ! $core/check $BUILD_DIR; then
+        failed_cores+=($core)
+    fi
+done
+if [ ${#failed_cores[@]} -ne 0 ]; then
+    echo "Entity checks failed in: ${failed_cores[*]}" >&2
+    exit 1
+fi

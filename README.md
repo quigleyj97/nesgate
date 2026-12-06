@@ -79,11 +79,18 @@ file tracks what versions of which tools this repo needs. To setup with mise:
 ```
 $ mise install && pip install pipenv
 $ source /path/to/oss-cad-suite/environment
-$ pipenv install
+$ pipenv install --dev
+$ pipenv run ./verify
 $ pipenv run ./synth
 ```
 
-If a tool isn't found on your PATH, `synth` falls back to running it in a
+`verify` lints the Python, runs every core's testbenches in parallel (set
+`TEST_JOBS` to limit how many run at once), type-checks them, and checks that
+every entity synthesizes on its own. `synth` builds the bitstream,
+`build/toplevel.ulx3s.bit`. `verify` wipes `build/`, so run `synth` after it.
+CI runs them in separate workflows (`verify.yml` and `synthesize.yml`).
+
+If a tool isn't found on your PATH, the scripts fall back to running it in a
 Docker container.
 
 ### Formal verification
@@ -94,7 +101,7 @@ yet support VHDL harnesses via the open source toolchain.
 
 Running formal verification is done with the `./formal` script, which discovers
 cores eligible for FV and attempts to verify them. If any fail, the script exits
-with a non-zero exit code. It can be run via pipenv, like the synth script:
+with a non-zero exit code. It can be run via pipenv, like the verify script:
 
 ```sh
 pipenv run ./formal

@@ -3,16 +3,18 @@
 set -x
 set -e
 
+source $1/util/testbench.sh
+
 D=./cores/video
 # A small frame for the controller test (16 x 10 pixels, positive sync), so it
 # can check whole frames bit by bit
 SMALL_FRAME="-gh_active=8 -gh_front_porch=2 -gh_sync=3 -gh_back_porch=3 -gv_active=4 -gv_front_porch=2 -gv_sync=2 -gv_back_porch=2 -gpositive_sync=true"
 
 pushd $1
-python -m util.run_cocotb bit_counter cores.video.verify_bit_counter $D/bit_counter.vhdl
-python -m util.run_cocotb tmds_encoder cores.video.verify_tmds_encoder $D/bit_counter.vhdl $D/tmds_encoder.vhdl
-python -m util.run_cocotb tmds_serializer cores.video.verify_tmds_serializer $D/tmds_serializer.vhdl
-python -m util.run_cocotb video_timing cores.video.verify_video_timing $D/video_timing.vhdl
-python -m util.run_cocotb video_timing cores.video.verify_video_timing $SMALL_FRAME $D/video_timing.vhdl
-python -m util.run_cocotb dvi_controller cores.video.verify_dvi_controller $SMALL_FRAME $D/bit_counter.vhdl $D/tmds_encoder.vhdl $D/tmds_serializer.vhdl $D/video_timing.vhdl $D/dvi_controller.vhdl
+testbench bit_counter cores.video.verify_bit_counter $D/bit_counter.vhdl
+testbench tmds_encoder cores.video.verify_tmds_encoder $D/bit_counter.vhdl $D/tmds_encoder.vhdl
+testbench tmds_serializer cores.video.verify_tmds_serializer $D/tmds_serializer.vhdl
+testbench video_timing cores.video.verify_video_timing $D/video_timing.vhdl
+testbench video_timing cores.video.verify_video_timing $SMALL_FRAME $D/video_timing.vhdl
+testbench dvi_controller cores.video.verify_dvi_controller $SMALL_FRAME $D/bit_counter.vhdl $D/tmds_encoder.vhdl $D/tmds_serializer.vhdl $D/video_timing.vhdl $D/dvi_controller.vhdl
 popd
