@@ -11,6 +11,11 @@ ENTITIES=(
     tmds_serializer
     video_timing
     dvi_controller
+    terc4_encoder
+    packet_assembler
+    audio_sampler
+    packet_scheduler
+    hdmi_controller
 )
 
 "$(dirname "$0")/../../util/synth_check" "$1" "${ENTITIES[@]}"

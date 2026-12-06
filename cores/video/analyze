@@ -3,7 +3,16 @@
 set -x
 set -e
 
-FILES="../cores/video/bit_counter.vhdl ../cores/video/tmds_encoder.vhdl ../cores/video/tmds_serializer.vhdl ../cores/video/video_timing.vhdl ../cores/video/dvi_controller.vhdl"
+FILES="../cores/video/bit_counter.vhdl \
+    ../cores/video/tmds_encoder.vhdl \
+    ../cores/video/tmds_serializer.vhdl \
+    ../cores/video/video_timing.vhdl \
+    ../cores/video/dvi_controller.vhdl \
+    ../cores/video/terc4_encoder.vhdl \
+    ../cores/video/packet_assembler.vhdl \
+    ../cores/video/audio_sampler.vhdl \
+    ../cores/video/packet_scheduler.vhdl \
+    ../cores/video/hdmi_controller.vhdl"
 
 pushd $1
 eval "$GHDL -i $FILES"

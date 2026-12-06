@@ -9,6 +9,13 @@ D=./cores/video
 # A small frame for the controller test (16 x 10 pixels, positive sync), so it
 # can check whole frames bit by bit
 SMALL_FRAME="-gh_active=8 -gh_front_porch=2 -gh_sync=3 -gh_back_porch=3 -gv_active=4 -gv_front_porch=2 -gv_sync=2 -gv_back_porch=2 -gpositive_sync=true"
+# A small frame for the HDMI controller test (16 x 4 visible in 112 x 10),
+# with just enough horizontal blanking for its Data Islands, and HSYNC and
+# VSYNC changing during them. Audio at 62.5 pixel clocks a sample, and a
+# regeneration packet every 8 samples (CTS = 500).
+HDMI_FRAME="-gh_active=16 -gh_front_porch=6 -gh_sync=20 -gh_back_porch=70 -gv_active=4 -gv_front_porch=2 -gv_sync=2 -gv_back_porch=2 -gpositive_sync=true"
+HDMI_AUDIO="-gpixel_clock_frequency=1000000 -gaudio_sample_rate=16000 -gaudio_clock_n=1024"
+HDMI=($D/bit_counter.vhdl $D/tmds_encoder.vhdl $D/tmds_serializer.vhdl $D/video_timing.vhdl $D/terc4_encoder.vhdl $D/packet_assembler.vhdl $D/audio_sampler.vhdl $D/packet_scheduler.vhdl $D/hdmi_controller.vhdl)
 
 pushd $1
 testbench bit_counter cores.video.verify_bit_counter $D/bit_counter.vhdl
@@ -17,4 +24,13 @@ testbench tmds_serializer cores.video.verify_tmds_serializer $D/tmds_serializer.
 testbench video_timing cores.video.verify_video_timing $D/video_timing.vhdl
 testbench video_timing cores.video.verify_video_timing $SMALL_FRAME $D/video_timing.vhdl
 testbench dvi_controller cores.video.verify_dvi_controller $SMALL_FRAME $D/bit_counter.vhdl $D/tmds_encoder.vhdl $D/tmds_serializer.vhdl $D/video_timing.vhdl $D/dvi_controller.vhdl
+testbench terc4_encoder cores.video.verify_terc4_encoder $D/terc4_encoder.vhdl
+testbench packet_assembler cores.video.verify_packet_assembler $D/packet_assembler.vhdl
+# The ULX3S target's rates (520 5/6 pixel clocks a sample), and a small ratio
+testbench audio_sampler cores.video.verify_audio_sampler $D/audio_sampler.vhdl
+testbench audio_sampler cores.video.verify_audio_sampler -gpixel_clock_frequency=1000000 -gaudio_sample_rate=16000 $D/audio_sampler.vhdl
+# 48 kHz, and 32 kHz with an N that isn't a multiple of 128 and a 16:9 VIC
+testbench packet_scheduler cores.video.verify_packet_scheduler $D/packet_scheduler.vhdl
+testbench packet_scheduler cores.video.verify_packet_scheduler -gaudio_sample_rate=32000 -gaudio_clock_n=4576 -gaudio_clock_cts=28125 -gvideo_id_code=16 -gwide_aspect=true $D/packet_scheduler.vhdl
+testbench hdmi_controller cores.video.verify_hdmi_controller $HDMI_FRAME $HDMI_AUDIO "${HDMI[@]}"
 popd
