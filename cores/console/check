@@ -9,6 +9,9 @@ ENTITIES=(
     motherboard
     nrom
     console
+    standard_controller
+    frame_capture
+    ntsc_palette
 )
 
 "$(dirname "$0")/../../util/synth_check" "$1" "${ENTITIES[@]}"

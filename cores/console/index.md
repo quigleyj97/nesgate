@@ -11,6 +11,25 @@ The @ref console is the top-level core that connects everything together.
 - [x] @ref console
 - Mappers
   - [x] @ref nrom (mapper 0)
+- Peripherals
+  - [x] @ref standard_controller
+- Video output
+  - [x] @ref frame_capture
+  - [x] @ref ntsc_palette
+
+## Video output
+
+The 2C02 makes composite video. For digital video (the ULX3S target's
+HDMI), two entities stand in for a TV:
+
+- @ref frame_capture finds where each dot goes from the composite signal's
+  sync, the way a TV does, and writes the picture into a 256x240 frame
+  buffer, a line at a time.
+- @ref ntsc_palette turns each of the 64 colours into RGB, decoded from the
+  DAC levels in @ref video_generator.
+
+Neither shows emphasis (`$PPUMASK` bits 5-7), since the 2C02 core doesn't
+put those bits out.
 
 ## Tests
 
@@ -19,23 +38,6 @@ controller into each port, and records every CPU cycle as `M2` falls. Test
 programs (`programs.py`, built with its small assembler) write their results
 to `$6000`, which nothing on the board answers, so the tests check what the
 CPU read rather than peeking at RAM.
-
-- `verify_nrom.py` checks the NROM board's wiring, for NROM-256 with vertical
-  mirroring and NROM-128 with horizontal.
-- `verify_motherboard.py` models an NROM cartridge in Python on the
-  connector, and checks the work RAM's mirrors, open bus, both controller
-  ports, and the PPU: its registers, CHR reads, nametable mirroring both ways,
-  and its NMI. The PPU tests wait for two VBlanks, so they each take about
-  half a minute. `test_render` fills the nametables, palette and OAM from a
-  program, turns rendering on, and checks every pixel of a frame against the
-  2C02's reference renderer (`cores/ricoh_2c02/reference.py`), at one
-  metaclock per `CLK` half-cycle. The board's VRAM reads (the 74LS373 and the
-  nametable RAM, both on the metaclock) arrive two metaclocks after ALE.
-  Measured by adding delay until the frame breaks, the PPU samples its read
-  data six to seven metaclocks after `/RD` falls, and an address-driven
-  source like the nametable RAM has about twelve metaclocks to spare.
-- `verify_console.py` runs the same PPU program on the whole console, with
-  the ROMs on the NROM board's ports, in both of its variants.
 
 ## Not modeled
 

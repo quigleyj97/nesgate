@@ -91,6 +91,9 @@ pushd $1
 python -m util.run_cocotb nrom cores.console.verify_nrom $C/nrom.vhdl
 # NROM-128, with horizontal mirroring
 python -m util.run_cocotb nrom cores.console.verify_nrom -gnrom_256=false -ghorizontal_mirroring=true $C/nrom.vhdl
+python -m util.run_cocotb standard_controller cores.console.verify_standard_controller $C/standard_controller.vhdl
+python -m util.run_cocotb ntsc_palette cores.console.verify_ntsc_palette $C/ntsc_palette.vhdl
+python -m util.run_cocotb frame_capture cores.console.verify_frame_capture $C/frame_capture.vhdl
 python -m util.run_cocotb motherboard cores.console.verify_motherboard "${MOTHERBOARD[@]}"
 python -m util.run_cocotb console cores.console.verify_console "${MOTHERBOARD[@]}" $C/nrom.vhdl $C/console.vhdl
 python -m util.run_cocotb console cores.console.verify_console -gnrom_256=false -ghorizontal_mirroring=true "${MOTHERBOARD[@]}" $C/nrom.vhdl $C/console.vhdl

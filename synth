@@ -84,9 +84,14 @@ fi
 # TODO: Move this into a separate, target-specific script
 IDCODE=0x41113043
 
+# The cartridge's ROMs, from an iNES file: NES_ROM, or nestest by default. If
+# the file isn't there (it's not in the repository), the cartridge is blank.
+NES_ROM=${NES_ROM:-util/nestest.nes}
+python -m util.ines_to_vhdl "$NES_ROM" $BUILD_DIR/cartridge_rom.vhdl
+
 # Analyze toplevel
 pushd $BUILD_DIR
-    eval "$GHDL -i ../targets/ulx3s_85k.vhdl"
+    eval "$GHDL -i ./cartridge_rom.vhdl ../targets/ulx3s_85k.vhdl"
     # Bind only (-b), without linking a simulation executable. Several cores
     # have a core.vhdl, and with GHDL's LLVM/GCC backends they all compile to
     # the same core.o, so linking would pick up the wrong one. Synthesis only

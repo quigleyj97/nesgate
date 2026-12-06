@@ -1,194 +1,544 @@
 --! @file ulx3s_85k.vhdl
---! @brief Synthesis top level for the ULX3S (ECP5-85k)
---! @details Runs the @ref mos_6502 CPU from a small ROM, with a memory map
---! loosely following the NES:
+--! @brief Synthesis top level for the ULX3S (ECP5-85k): the whole NES, with
+--! HDMI video
+--! @details Runs the @ref console with an NROM cartridge whose ROMs are in
+--! block RAM, and shows its picture as 640x480 DVI on the GPDI (HDMI) port.
 --!
---! | Address         | Contents                                      |
---! |-----------------|-----------------------------------------------|
---! | `$0000`-`$1FFF` | 2 KiB of RAM, mirrored four times             |
---! | `$6000`         | The LEDs (write, and read back)               |
---! | `$8000`-`$FFFF` | 256 bytes of ROM, mirrored                    |
+--! **Cartridge.** The ROMs come from the `cartridge_rom` package, which
+--! `synth` generates from an iNES file (`util/ines_to_vhdl.py`, the
+--! `NES_ROM` variable, `util/nestest.nes` by default). Its mirroring and
+--! size set the console's generics. Each ROM answers its address a
+--! @ref metaclock after it changes, as the motherboard's RAMs do.
 --!
---! The ROM counts up on the LEDs, a few times a second. Everything is clocked
---! from the 25 MHz oscillator, which is the CPU's @ref metaclock. Each of Phi1
---! and Phi2 lasts 7 metaclock cycles, so the CPU runs at 25 MHz / 14, about
---! 1.786 MHz, close to the NTSC NES's 1.79 MHz.
+--! **Clocks.** Two PLLs make three clocks from the 25 MHz oscillator:
 --!
---! FIRE1 resets the CPU. It's also held in reset for a while after the FPGA
---! is configured.
+--! | Clock | Frequency | For |
+--! |---|---|---|
+--! | @ref metaclock | 42.857 MHz | The console. `CLK` toggles every metaclock, so it's 21.43 MHz, 0.23% under the NTSC NES's 21.477 MHz. |
+--! | Pixel clock | 25 MHz | The DVI controller, and reading the frame buffer |
+--! | Shift clock | 125 MHz | The TMDS serializer |
+--!
+--! CEA-861 asks for a 25.175 MHz pixel clock, so the display refreshes at
+--! 59.5 Hz, which displays accept. The NES runs at 60.1 frames a second
+--! regardless, and the frame buffer sits between the two, so now and then a
+--! frame is shown twice or not at all, and the picture can tear.
+--!
+--! **Video.** The @ref frame_capture writes the 2C02's picture into a
+--! 256x240 frame buffer (block RAM, 6 bits a pixel), on the metaclock. The
+--! @ref dvi_controller reads it on the pixel clock, doubling each pixel
+--! both ways (512x480), with a 64 pixel black border on each side, and the
+--! @ref ntsc_palette turns each colour into RGB. Emphasis isn't shown (see
+--! @ref frame_capture). Each TMDS lane goes through an `ODDRX1F` DDR
+--! output register, two bits per shift clock. The GPDI pins are
+--! `LVCMOS33D` in `ulx3s.lpf`, so each `gpdi_dp` pin drives its `gpdi_dn`
+--! partner with the complement.
+--!
+--! **Buttons.** The buttons are controller 1, a @ref standard_controller,
+--! except POWER, which is the console's reset button. That leaves six
+--! buttons for the pad's eight, and nestest needs Start and Select, so A
+--! and B aren't on any:
+--!
+--! | Button | Controller 1 |
+--! |---|---|
+--! | FIRE1 | Start |
+--! | FIRE2 | Select |
+--! | UP, DOWN, LEFT, RIGHT | The D-pad |
+--!
+--! Nothing is plugged into controller port 2. The console is also held in
+--! reset until both PLLs lock, and for 2^16 metaclocks (1.5 ms) after.
+--!
+--! **LEDs.** LED 0 lights while the console runs (out of reset), LED 1 once
+--! the frame capture has found the 2C02's vertical sync, and LEDs 4-7 show
+--! the D-pad as the controller sees it.
+--!
+--! The APU's channels aren't connected to anything yet.
 
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
 
+use work.cartridge_rom.all;
+
 entity toplevel is
     port (
         clk_25mhz: in std_ulogic;
         led: out std_ulogic_vector(7 downto 0);
-        btn: in std_ulogic_vector(6 downto 0)
+        --! POWER (active low), FIRE1, FIRE2, UP, DOWN, LEFT and RIGHT (active
+        --! high)
+        btn: in std_ulogic_vector(6 downto 0);
+        --! The GPDI lanes' positive pins: TMDS channels 0-2 (blue, green,
+        --! red), then the TMDS clock
+        gpdi_dp: out std_ulogic_vector(3 downto 0)
     );
 end entity;
 
 architecture rtl of toplevel is
-    component mos_6502 is
+    -- #region Components
+    component console is
         generic(
-            decimal_mode: boolean := true
-        );
-        port (
-            metaclock: in std_ulogic;
-            phi1: in std_ulogic;
-            phi2: in std_ulogic;
-            reset_pin_n_RES: in std_ulogic;
-            irq_pin_n_IRQ: in std_ulogic;
-            nmi_pin_n_NMI: in std_ulogic;
-            ready_pin_RDY: in std_ulogic;
-            address: out std_ulogic_vector(15 downto 0);
-            data_in: in std_ulogic_vector(7 downto 0);
-            data_out: out std_ulogic_vector(7 downto 0);
-            read_not_write_R_NOT_W: out std_ulogic;
-            sync_SYNC: out std_ulogic
-        );
-    end component;
-    component clock_divider is
-        generic(
-            divide_by: natural := 2
+            nrom_256: boolean;
+            horizontal_mirroring: boolean
         );
         port(
-            clk: in std_ulogic;
-            clk_out: out std_ulogic
+            metaclock: in std_ulogic;
+            clock_CLK: in std_ulogic;
+            reset_button_n: in std_ulogic;
+            out_pins_OUT: out std_ulogic_vector(2 downto 0);
+            controller_1_clock: out std_ulogic;
+            controller_2_clock: out std_ulogic;
+            controller_1_data: in std_ulogic_vector(4 downto 0);
+            controller_2_data: in std_ulogic_vector(4 downto 0);
+            prg_rom_address: out std_ulogic_vector(14 downto 0);
+            prg_rom_data: in std_ulogic_vector(7 downto 0);
+            chr_rom_address: out std_ulogic_vector(12 downto 0);
+            chr_rom_data: in std_ulogic_vector(7 downto 0);
+            dac_level_L: out std_ulogic_vector(9 downto 0);
+            tint_TINT: out std_ulogic;
+            pixel_color: out std_ulogic_vector(5 downto 0);
+            pixel_POUT: out std_ulogic;
+            output_SQA: out std_ulogic_vector(3 downto 0);
+            output_SQB: out std_ulogic_vector(3 downto 0);
+            output_TRI: out std_ulogic_vector(3 downto 0);
+            output_RND: out std_ulogic_vector(3 downto 0);
+            output_DMC: out std_ulogic_vector(6 downto 0)
         );
     end component;
-    for cpu: mos_6502 use entity work.mos_6502;
-    for phase_clock: clock_divider use entity work.clock_divider;
+    component standard_controller is
+        port(
+            metaclock: in std_ulogic;
+            buttons: in std_ulogic_vector(7 downto 0);
+            strobe: in std_ulogic;
+            clock: in std_ulogic;
+            controller_data: out std_ulogic_vector(4 downto 0)
+        );
+    end component;
+    component frame_capture is
+        port(
+            metaclock: in std_ulogic;
+            sync_level: in std_ulogic;
+            pixel_color: in std_ulogic_vector(5 downto 0);
+            write_enable: out std_ulogic;
+            write_address: out std_ulogic_vector(15 downto 0);
+            write_data: out std_ulogic_vector(5 downto 0);
+            locked: out std_ulogic
+        );
+    end component;
+    component ntsc_palette is
+        port(
+            color: in std_ulogic_vector(5 downto 0);
+            rgb: out std_ulogic_vector(23 downto 0)
+        );
+    end component;
+    component dvi_controller is
+        generic (
+            h_active: positive;
+            h_front_porch: natural;
+            h_sync: positive;
+            h_back_porch: natural;
+            v_active: positive;
+            v_front_porch: natural;
+            v_sync: positive;
+            v_back_porch: natural;
+            positive_sync: boolean
+        );
+        port (
+            pixel_clock: in std_ulogic;
+            shift_clock: in std_ulogic;
+            video_data: in std_ulogic_vector(23 downto 0);
+            x: out natural range 0 to h_active + h_front_porch + h_sync + h_back_porch - 1;
+            y: out natural range 0 to v_active + v_front_porch + v_sync + v_back_porch - 1;
+            lane_bits: out std_ulogic_vector(7 downto 0)
+        );
+    end component;
+    for nes: console use entity work.console;
+    for controller_1: standard_controller use entity work.standard_controller;
+    for capture: frame_capture use entity work.frame_capture;
+    for palette: ntsc_palette use entity work.ntsc_palette;
+    for video: dvi_controller use entity work.dvi_controller;
 
-    --! Metaclock cycles per phase. Must be at least 3.
-    constant METACLOCKS_PER_PHASE: natural := 7;
+    --! The ECP5 PLL. A black box: yosys maps it to the primitive.
+    component EHXPLLL is
+        generic (
+            PLLRST_ENA: string;
+            INTFB_WAKE: string;
+            STDBY_ENABLE: string;
+            DPHASE_SOURCE: string;
+            OUTDIVIDER_MUXA: string;
+            OUTDIVIDER_MUXB: string;
+            OUTDIVIDER_MUXC: string;
+            OUTDIVIDER_MUXD: string;
+            CLKI_DIV: integer;
+            CLKOP_ENABLE: string;
+            CLKOP_DIV: integer;
+            CLKOP_CPHASE: integer;
+            CLKOP_FPHASE: integer;
+            CLKOS_ENABLE: string;
+            CLKOS_DIV: integer;
+            CLKOS_CPHASE: integer;
+            CLKOS_FPHASE: integer;
+            FEEDBK_PATH: string;
+            CLKFB_DIV: integer
+        );
+        port (
+            CLKI: in std_ulogic;
+            CLKFB: in std_ulogic;
+            RST: in std_ulogic;
+            STDBY: in std_ulogic;
+            PHASESEL0: in std_ulogic;
+            PHASESEL1: in std_ulogic;
+            PHASEDIR: in std_ulogic;
+            PHASESTEP: in std_ulogic;
+            PHASELOADREG: in std_ulogic;
+            PLLWAKESYNC: in std_ulogic;
+            ENCLKOP: in std_ulogic;
+            CLKOP: out std_ulogic;
+            CLKOS: out std_ulogic;
+            LOCK: out std_ulogic
+        );
+    end component;
 
-    type rom_type is array(0 to 255) of std_ulogic_vector(7 downto 0);
-    --! The program, at `$FF00`. The delay loop runs 256 x 256 times, about
-    --! 330,000 cycles.
-    constant ROM: rom_type := (
-        -- reset:
-        16#00# => x"A2", 16#01# => x"FF",                   -- LDX #$FF
-        16#02# => x"9A",                                    -- TXS
-        16#03# => x"A9", 16#04# => x"00",                   -- LDA #$00
-        16#05# => x"85", 16#06# => x"00",                   -- STA $00
-        -- loop:
-        16#07# => x"A5", 16#08# => x"00",                   -- LDA $00
-        16#09# => x"8D", 16#0A# => x"00", 16#0B# => x"60",  -- STA $6000
-        16#0C# => x"E6", 16#0D# => x"00",                   -- INC $00
-        16#0E# => x"A2", 16#0F# => x"00",                   -- LDX #$00
-        -- outer:
-        16#10# => x"A0", 16#11# => x"00",                   -- LDY #$00
-        -- inner:
-        16#12# => x"88",                                    -- DEY
-        16#13# => x"D0", 16#14# => x"FD",                   -- BNE inner
-        16#15# => x"CA",                                    -- DEX
-        16#16# => x"D0", 16#17# => x"F8",                   -- BNE outer
-        16#18# => x"4C", 16#19# => x"07", 16#1A# => x"FF",  -- JMP loop
-        -- Every vector points at reset
-        16#FA# => x"00", 16#FB# => x"FF",
-        16#FC# => x"00", 16#FD# => x"FF",
-        16#FE# => x"00", 16#FF# => x"FF",
-        others => x"EA"                                     -- NOP
-    );
+    --! The ECP5 DDR output register: sends `D0` after the rising edge of
+    --! `SCLK` and `D1` after the falling edge. A black box, like the PLL.
+    component ODDRX1F is
+        port (
+            D0: in std_ulogic;
+            D1: in std_ulogic;
+            SCLK: in std_ulogic;
+            RST: in std_ulogic;
+            Q: out std_ulogic
+        );
+    end component;
+    -- #endregion
 
-    type ram_type is array(0 to 2047) of std_ulogic_vector(7 downto 0);
-    signal ram: ram_type := (others => (others => '0'));
+    -- #region Clocks and reset
+    signal metaclock: std_ulogic;
+    signal console_pll_locked: std_ulogic;
+    signal shift_clock: std_ulogic;
+    signal pixel_clock: std_ulogic;
+    signal video_pll_locked: std_ulogic;
 
-    signal phase: std_ulogic;
-    signal phi1: std_ulogic;
-    signal phi2: std_ulogic;
-
-    --! Counts metaclock cycles after configuration, holding the CPU in reset
+    --! The master clock, toggled every metaclock
+    signal clock_CLK: std_ulogic := '0';
+    --! Both PLLs' locks, synchronized to the metaclock
+    signal locked_sync: std_ulogic_vector(1 downto 0) := (others => '0');
+    --! Counts metaclocks once the PLLs lock, holding the console in reset
     --! until it's done
-    signal power_on_count: unsigned(9 downto 0) := (others => '0');
+    signal power_on_count: unsigned(15 downto 0) := (others => '0');
     signal power_on_done: std_ulogic := '0';
-    signal n_reset: std_ulogic;
+    signal reset_button_n: std_ulogic := '0';
+    -- #endregion
 
-    signal address: std_ulogic_vector(15 downto 0);
-    signal data_in: std_ulogic_vector(7 downto 0) := (others => '0');
-    signal data_out: std_ulogic_vector(7 downto 0);
-    signal read_not_write: std_ulogic;
+    -- #region Buttons
+    --! The buttons, synchronized to the metaclock: two registers each
+    signal buttons_meta: std_ulogic_vector(6 downto 0) := (0 => '1', others => '0');
+    signal buttons_sync: std_ulogic_vector(6 downto 0) := (0 => '1', others => '0');
+    --! Controller 1's buttons: A, B, Select, Start, Up, Down, Left, Right
+    signal pad: std_ulogic_vector(7 downto 0);
+    signal out_pins: std_ulogic_vector(2 downto 0);
+    signal controller_1_clock: std_ulogic;
+    signal controller_1_data: std_ulogic_vector(4 downto 0);
+    -- #endregion
 
-    signal ram_data: std_ulogic_vector(7 downto 0) := (others => '0');
-    signal rom_data: std_ulogic_vector(7 downto 0) := (others => '0');
-    signal led_register: std_ulogic_vector(7 downto 0) := (others => '0');
+    -- #region Cartridge
+    signal prg_rom_address: std_ulogic_vector(14 downto 0);
+    signal prg_rom_data: std_ulogic_vector(7 downto 0) := (others => '1');
+    signal chr_rom_address: std_ulogic_vector(12 downto 0);
+    signal chr_rom_data: std_ulogic_vector(7 downto 0) := (others => '1');
+    -- #endregion
 
-    signal ram_selected: boolean;
-    signal led_selected: boolean;
-    signal rom_selected: boolean;
-    --! Memory stores the CPU's data during Phi2 of a write cycle
-    signal writing: boolean;
+    -- #region Video
+    constant H_ACTIVE: positive := 640;
+    constant V_ACTIVE: positive := 480;
+    constant H_TOTAL: positive := 800;
+    constant V_TOTAL: positive := 525;
+    --! The black border left and right of the doubled picture
+    constant BORDER: natural := (H_ACTIVE - 2 * 256) / 2;
+
+    signal dac_level: std_ulogic_vector(9 downto 0);
+    signal pixel_color: std_ulogic_vector(5 downto 0);
+    signal capture_write: std_ulogic;
+    signal capture_address: std_ulogic_vector(15 downto 0);
+    signal capture_data: std_ulogic_vector(5 downto 0);
+    signal capture_locked: std_ulogic;
+
+    --! The frame: the colour of line y, pixel x at y * 256 + x. Lines
+    --! 240-255 are never written or shown. Starts black (`$0F`).
+    type frame_buffer_t is array(0 to 65535) of std_ulogic_vector(5 downto 0);
+    signal frame_buffer: frame_buffer_t := (others => "001111");
+
+    signal x: natural range 0 to H_TOTAL - 1;
+    signal y: natural range 0 to V_TOTAL - 1;
+    --! The frame buffer address of the pixel after (x, y)
+    signal read_address: unsigned(15 downto 0);
+    --! The colour of the pixel at (x, y), read a pixel clock ago
+    signal frame_color: std_ulogic_vector(5 downto 0) := (others => '0');
+    signal rgb: std_ulogic_vector(23 downto 0);
+    signal video_data: std_ulogic_vector(23 downto 0);
+    signal lane_bits: std_ulogic_vector(7 downto 0);
+    -- #endregion
 begin
-    phase_clock: clock_divider
-        generic map(divide_by => METACLOCKS_PER_PHASE)
-        port map(clk => clk_25mhz, clk_out => phase);
-    phi1 <= not phase;
-    phi2 <= phase;
+    -- #region Clocks and reset
+    -- 25 MHz in, VCO at 600 MHz, CLKOP (the metaclock) at 42.857 MHz.
+    -- Parameters from `ecppll -i 25 -o 42.954545`.
+    console_pll: EHXPLLL
+        generic map (
+            PLLRST_ENA => "DISABLED",
+            INTFB_WAKE => "DISABLED",
+            STDBY_ENABLE => "DISABLED",
+            DPHASE_SOURCE => "DISABLED",
+            OUTDIVIDER_MUXA => "DIVA",
+            OUTDIVIDER_MUXB => "DIVB",
+            OUTDIVIDER_MUXC => "DIVC",
+            OUTDIVIDER_MUXD => "DIVD",
+            CLKI_DIV => 7,
+            CLKOP_ENABLE => "ENABLED",
+            CLKOP_DIV => 14,
+            CLKOP_CPHASE => 7,
+            CLKOP_FPHASE => 0,
+            CLKOS_ENABLE => "DISABLED",
+            CLKOS_DIV => 1,
+            CLKOS_CPHASE => 0,
+            CLKOS_FPHASE => 0,
+            FEEDBK_PATH => "CLKOP",
+            CLKFB_DIV => 12
+        )
+        port map (
+            CLKI => clk_25mhz,
+            CLKFB => metaclock,
+            RST => '0',
+            STDBY => '0',
+            PHASESEL0 => '0',
+            PHASESEL1 => '0',
+            PHASEDIR => '1',
+            PHASESTEP => '1',
+            PHASELOADREG => '1',
+            PLLWAKESYNC => '0',
+            ENCLKOP => '0',
+            CLKOP => metaclock,
+            CLKOS => open,
+            LOCK => console_pll_locked
+        );
 
-    process(clk_25mhz)
+    -- 25 MHz in, VCO at 625 MHz, CLKOP (the shift clock) at 125 MHz and CLKOS
+    -- (the pixel clock) at 25 MHz. Parameters from `ecppll -i 25 -o 125
+    -- --clkout1 25`: equal CPHASEs line up the two clocks' rising edges.
+    video_pll: EHXPLLL
+        generic map (
+            PLLRST_ENA => "DISABLED",
+            INTFB_WAKE => "DISABLED",
+            STDBY_ENABLE => "DISABLED",
+            DPHASE_SOURCE => "DISABLED",
+            OUTDIVIDER_MUXA => "DIVA",
+            OUTDIVIDER_MUXB => "DIVB",
+            OUTDIVIDER_MUXC => "DIVC",
+            OUTDIVIDER_MUXD => "DIVD",
+            CLKI_DIV => 1,
+            CLKOP_ENABLE => "ENABLED",
+            CLKOP_DIV => 5,
+            CLKOP_CPHASE => 2,
+            CLKOP_FPHASE => 0,
+            CLKOS_ENABLE => "ENABLED",
+            CLKOS_DIV => 25,
+            CLKOS_CPHASE => 2,
+            CLKOS_FPHASE => 0,
+            FEEDBK_PATH => "CLKOP",
+            CLKFB_DIV => 5
+        )
+        port map (
+            CLKI => clk_25mhz,
+            CLKFB => shift_clock,
+            RST => '0',
+            STDBY => '0',
+            PHASESEL0 => '0',
+            PHASESEL1 => '0',
+            PHASEDIR => '1',
+            PHASESTEP => '1',
+            PHASELOADREG => '1',
+            PLLWAKESYNC => '0',
+            ENCLKOP => '0',
+            CLKOP => shift_clock,
+            CLKOS => pixel_clock,
+            LOCK => video_pll_locked
+        );
+
+    process(metaclock)
     begin
-        if rising_edge(clk_25mhz) then
-            if power_on_done = '0' then
+        if rising_edge(metaclock) then
+            -- One metaclock per CLK half-cycle, the fastest the chips allow
+            clock_CLK <= not clock_CLK;
+
+            locked_sync <= (console_pll_locked and video_pll_locked) & locked_sync(1);
+            if locked_sync(0) = '0' then
+                power_on_count <= (others => '0');
+                power_on_done <= '0';
+            elsif power_on_done = '0' then
                 power_on_count <= power_on_count + 1;
                 if power_on_count = (power_on_count'range => '1') then
                     power_on_done <= '1';
                 end if;
             end if;
+
+            buttons_meta <= btn;
+            buttons_sync <= buttons_meta;
+            -- POWER is active low
+            reset_button_n <= power_on_done and buttons_sync(0);
         end if;
     end process;
-    -- FIRE1 is active-high
-    n_reset <= power_on_done and not btn(1);
+    -- #endregion
 
-    -- The NES's 2A03 has its decimal mode cut out
-    cpu: mos_6502
+    -- #region Console
+    nes: console
         generic map(
-            decimal_mode => false
+            nrom_256 => NROM_256,
+            horizontal_mirroring => HORIZONTAL_MIRRORING
         )
         port map(
-            metaclock => clk_25mhz,
-            phi1 => phi1,
-            phi2 => phi2,
-            reset_pin_n_RES => n_reset,
-            irq_pin_n_IRQ => '1',
-            nmi_pin_n_NMI => '1',
-            ready_pin_RDY => '1',
-            address => address,
-            data_in => data_in,
-            data_out => data_out,
-            read_not_write_R_NOT_W => read_not_write,
-            sync_SYNC => open
+            metaclock => metaclock,
+            clock_CLK => clock_CLK,
+            reset_button_n => reset_button_n,
+            out_pins_OUT => out_pins,
+            controller_1_clock => controller_1_clock,
+            controller_2_clock => open,
+            controller_1_data => controller_1_data,
+            -- Nothing plugged in: the lines read high
+            controller_2_data => (others => '1'),
+            prg_rom_address => prg_rom_address,
+            prg_rom_data => prg_rom_data,
+            chr_rom_address => chr_rom_address,
+            chr_rom_data => chr_rom_data,
+            dac_level_L => dac_level,
+            tint_TINT => open,
+            pixel_color => pixel_color,
+            pixel_POUT => open,
+            output_SQA => open,
+            output_SQB => open,
+            output_TRI => open,
+            output_RND => open,
+            output_DMC => open
         );
 
-    ram_selected <= address(15 downto 13) = "000";
-    led_selected <= address = x"6000";
-    rom_selected <= address(15) = '1';
-    writing <= phi2 = '1' and read_not_write = '0';
-
-    -- The address is stable from the end of Phi1, so memory has all of Phi2
-    -- to answer. Reads take a metaclock cycle, so the RAM can be block RAM.
-    process(clk_25mhz)
+    process(metaclock)
     begin
-        if rising_edge(clk_25mhz) then
-            if writing and ram_selected then
-                ram(to_integer(unsigned(address(10 downto 0)))) <= data_out;
-            end if;
-            ram_data <= ram(to_integer(unsigned(address(10 downto 0))));
-            rom_data <= ROM(to_integer(unsigned(address(7 downto 0))));
-            if writing and led_selected then
-                led_register <= data_out;
+        if rising_edge(metaclock) then
+            prg_rom_data <= PRG_ROM(to_integer(unsigned(prg_rom_address)) mod PRG_ROM'length);
+            chr_rom_data <= CHR_ROM(to_integer(unsigned(chr_rom_address)));
+        end if;
+    end process;
+
+    pad <= (
+        0 => '0',               -- A
+        1 => '0',               -- B
+        2 => buttons_sync(2),   -- Select: FIRE2
+        3 => buttons_sync(1),   -- Start: FIRE1
+        4 => buttons_sync(3),   -- Up
+        5 => buttons_sync(4),   -- Down
+        6 => buttons_sync(5),   -- Left
+        7 => buttons_sync(6)    -- Right
+    );
+
+    controller_1: standard_controller
+        port map(
+            metaclock => metaclock,
+            buttons => pad,
+            strobe => out_pins(0),
+            clock => controller_1_clock,
+            controller_data => controller_1_data
+        );
+    -- #endregion
+
+    -- #region Frame buffer
+    capture: frame_capture
+        port map(
+            metaclock => metaclock,
+            sync_level => dac_level(0),
+            pixel_color => pixel_color,
+            write_enable => capture_write,
+            write_address => capture_address,
+            write_data => capture_data,
+            locked => capture_locked
+        );
+
+    process(metaclock)
+    begin
+        if rising_edge(metaclock) then
+            if capture_write = '1' then
+                frame_buffer(to_integer(unsigned(capture_address))) <= capture_data;
             end if;
         end if;
     end process;
 
-    -- Memory releases the data pins (all ones) while the CPU writes, since
-    -- the CPU reads them back then
-    data_in <= (others => '1') when read_not_write = '0'
-        else ram_data when ram_selected
-        else led_register when led_selected
-        else rom_data when rom_selected
-        else (others => '0');
+    -- The frame buffer takes a pixel clock to read, so read a pixel ahead.
+    -- The first two pixels of a line are read with the last line's y, but
+    -- they're in the border.
+    process(x, y)
+        variable doubled_x: natural range 0 to H_TOTAL;
+        variable nes_x, nes_y: natural range 0 to 255;
+    begin
+        doubled_x := x + 1;
+        if doubled_x >= BORDER and doubled_x < BORDER + 512 then
+            nes_x := (doubled_x - BORDER) / 2;
+        else
+            nes_x := 0;
+        end if;
+        if y < V_ACTIVE then
+            nes_y := y / 2;
+        else
+            nes_y := 0;
+        end if;
+        read_address <= to_unsigned(nes_y, 8) & to_unsigned(nes_x, 8);
+    end process;
 
-    led <= led_register;
+    process(pixel_clock)
+    begin
+        if rising_edge(pixel_clock) then
+            frame_color <= frame_buffer(to_integer(read_address));
+        end if;
+    end process;
+    -- #endregion
+
+    -- #region Video
+    palette: ntsc_palette port map(color => frame_color, rgb => rgb);
+
+    video_data <= rgb when x >= BORDER and x < BORDER + 512 and y < V_ACTIVE else (others => '0');
+
+    -- CEA-861 640x480p (VIC 1)
+    video: dvi_controller
+        generic map (
+            h_active => H_ACTIVE,
+            h_front_porch => 16,
+            h_sync => 96,
+            h_back_porch => 48,
+            v_active => V_ACTIVE,
+            v_front_porch => 10,
+            v_sync => 2,
+            v_back_porch => 33,
+            positive_sync => false
+        )
+        port map (
+            pixel_clock => pixel_clock,
+            shift_clock => shift_clock,
+            video_data => video_data,
+            x => x,
+            y => y,
+            lane_bits => lane_bits
+        );
+
+    blue_output: ODDRX1F port map (
+        D0 => lane_bits(0), D1 => lane_bits(1), SCLK => shift_clock, RST => '0', Q => gpdi_dp(0)
+    );
+    green_output: ODDRX1F port map (
+        D0 => lane_bits(2), D1 => lane_bits(3), SCLK => shift_clock, RST => '0', Q => gpdi_dp(1)
+    );
+    red_output: ODDRX1F port map (
+        D0 => lane_bits(4), D1 => lane_bits(5), SCLK => shift_clock, RST => '0', Q => gpdi_dp(2)
+    );
+    clock_output: ODDRX1F port map (
+        D0 => lane_bits(6), D1 => lane_bits(7), SCLK => shift_clock, RST => '0', Q => gpdi_dp(3)
+    );
+    -- #endregion
+
+    led(0) <= reset_button_n;
+    led(1) <= capture_locked;
+    led(3 downto 2) <= (others => '0');
+    led(7 downto 4) <= pad(7 downto 4);
 end architecture;
