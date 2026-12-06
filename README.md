@@ -40,9 +40,17 @@ and data reads/writes to CHR ROM.
 
 ![Diagram of currently implemented PPU elements](./images/implemented-2c02.drawio.svg)
 
-### Mappers
+### Console and Mappers
 
-No mappers are currently implemented.
+@subpage Console
+
+The console core is the NES's motherboard, which wires the 2A03 and the 2C02
+to their RAM, the address decoder, and the cartridge and controller ports,
+and the cartridge boards that plug into it.
+
+Currently supported mappers:
+
+- NROM (mapper 0), in the console core
 
 ### Utility Cores
 

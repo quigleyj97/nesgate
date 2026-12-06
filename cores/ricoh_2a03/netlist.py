@@ -42,6 +42,11 @@ programs avoid them, and the comparison stops before them:
 - Noise period index `$C` (see `UNCOMPARED_NOISE_PERIOD`).
 - A DMC fetch right after a sprite DMA write (see
   `Ricoh2A03Comparison.comparable`).
+- The data bus in Phi1 of a write that follows another write. The CPU's pad
+  drivers hold the last byte into Phi1, racing the next byte into the data
+  output register, and the netlist mixes the two as the event order falls
+  (see `CORE_PROBES`). A write after a read is compared in Phi1: the pins
+  put out the bus's last byte until the CPU drives it in Phi2.
 
 **Floating pins.** During reset the 2A03 floats its address, R/W, `OUT` and
 `/IN` pins, and its CPU keeps running, on whatever the board's traces hold.
@@ -143,8 +148,15 @@ CHIP_PROBES: list[Probe] = [
     line("ab_use_spr_r", "SPR_CPU"),
     line("ab_use_spr_w", "SPR_PPU"),
     # rustic6502 puts memory on the data pins during Phi1 already, while the
-    # harness waits for Phi2, as the real bus does
-    vector("_db", 8, "bus_DB", phases=(2,)),
+    # harness waits for Phi2, as the real bus does, so a read's Phi1 isn't
+    # compared. A write's is, after a read: the pins drive the bus from the
+    # start of the cycle, and the CPU only drives it in Phi2, so they put out
+    # the byte the bus last held. After another write, the CPU's pad drivers
+    # (enabled by RnWstretched, which holds the last byte into Phi1) race the
+    # data output register loading the next byte at the Phi1 edge, and the
+    # netlist's bus mixes the two bytes' bits as the event order falls (the
+    # same under both of rustic6502's process models). That's not compared.
+    replace(vector("_db", 8, "bus_DB", phases=(2,)), write_phases=(1,)),
     vector("out", 3, "out_pins_OUT"),
     line("joy1", "in0_pin_n_IN0"),
     line("joy2", "in1_pin_n_IN1"),

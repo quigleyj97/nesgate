@@ -1,0 +1,97 @@
+#!/bin/bash
+
+set -x
+set -e
+
+# The 6502 sources the 2A03 is built from, in the order they're analyzed
+MOS_6502=(
+    ./cores/mos_6502/alu/alu.vhdl
+    ./cores/mos_6502/alu/adder_hold_register.vhdl
+    ./cores/mos_6502/alu/a_input_register.vhdl
+    ./cores/mos_6502/alu/b_input_register.vhdl
+    ./cores/mos_6502/alu/logic_core.vhdl
+    ./cores/mos_6502/datapath/index_register.vhdl
+    ./cores/mos_6502/datapath/accumulator.vhdl
+    ./cores/mos_6502/datapath/data_input_latch.vhdl
+    ./cores/mos_6502/datapath/data_output_latch.vhdl
+    ./cores/mos_6502/datapath/status_register.vhdl
+    ./cores/mos_6502/datapath/stack_pointer.vhdl
+    ./cores/mos_6502/datapath/bus_multiplexer.vhdl
+    ./cores/mos_6502/datapath/program_counter_low.vhdl
+    ./cores/mos_6502/datapath/program_counter_high.vhdl
+    ./cores/mos_6502/datapath/mos_6502_datapath.vhdl
+    ./cores/mos_6502/decoder/predecode_register.vhdl
+    ./cores/mos_6502/decoder/predecode_logic.vhdl
+    ./cores/mos_6502/decoder/instruction_register.vhdl
+    ./cores/mos_6502/decoder/timing_generator.vhdl
+    ./cores/mos_6502/decoder/decoder_rom.vhdl
+    ./cores/mos_6502/decoder/ready_controller.vhdl
+    ./cores/mos_6502/decoder/interrupt_controller.vhdl
+    ./cores/mos_6502/decoder/random_logic_controller.vhdl
+    ./cores/mos_6502/core.vhdl
+)
+
+# The 2A03's own sources
+RICOH_2A03=(
+    ./cores/ricoh_2a03/cpu_clock.vhdl
+    ./cores/ricoh_2a03/apu/apu_counter.vhdl
+    ./cores/ricoh_2a03/apu/aclk_generator.vhdl
+    ./cores/ricoh_2a03/apu/frame_counter.vhdl
+    ./cores/ricoh_2a03/apu/length_decoder.vhdl
+    ./cores/ricoh_2a03/apu/length_counter.vhdl
+    ./cores/ricoh_2a03/apu/envelope_unit.vhdl
+    ./cores/ricoh_2a03/apu/square_channel.vhdl
+    ./cores/ricoh_2a03/apu/triangle_channel.vhdl
+    ./cores/ricoh_2a03/apu/noise_channel.vhdl
+    ./cores/ricoh_2a03/apu/dpcm_channel.vhdl
+    ./cores/ricoh_2a03/registers/register_decoder.vhdl
+    ./cores/ricoh_2a03/registers/io_ports.vhdl
+    ./cores/ricoh_2a03/registers/debug_registers.vhdl
+    ./cores/ricoh_2a03/dma/sprite_dma.vhdl
+    ./cores/ricoh_2a03/dma/address_multiplexer.vhdl
+    ./cores/ricoh_2a03/dma/dma_buffer.vhdl
+    ./cores/ricoh_2a03/ricoh_2a03.vhdl
+)
+
+# The 2C02's sources
+T=./cores/ricoh_2c02/timing
+R=./cores/ricoh_2c02/registers
+S=./cores/ricoh_2c02/sprites
+D=./cores/ricoh_2c02/data_reader
+M=./cores/ricoh_2c02/vram
+V=./cores/ricoh_2c02/video
+FRAME_TIMING=($T/hv_counter.vhdl $T/hv_decoder.vhdl $T/ppu_timing_generator.vhdl $T/frame_timing.vhdl)
+SPRITES=($S/oam.vhdl $S/sprite_comparator.vhdl $S/sprite_evaluation.vhdl $S/sprite_lane.vhdl $S/object_fifo.vhdl $S/sprite_unit.vhdl)
+RICOH_2C02=(
+    $T/pixel_clock.vhdl
+    "${FRAME_TIMING[@]}"
+    $T/vblank_interrupt.vhdl
+    $R/ppu_register_decoder.vhdl
+    $R/control_registers.vhdl
+    $R/clipper.vhdl
+    "${SPRITES[@]}"
+    $D/scroll_registers.vhdl
+    $D/tile_counters.vhdl
+    $D/pattern_address_register.vhdl
+    $D/ppu_address_multiplexer.vhdl
+    $D/background_color.vhdl
+    $M/vram_controller.vhdl
+    $M/read_buffer.vhdl
+    $V/picture_multiplexer.vhdl
+    $V/sprite_zero_hit.vhdl
+    $V/color_ram.vhdl
+    $V/video_generator.vhdl
+    ./cores/ricoh_2c02/ricoh_2c02.vhdl
+)
+
+C=./cores/console
+MOTHERBOARD=("${MOS_6502[@]}" "${RICOH_2A03[@]}" "${RICOH_2C02[@]}" $C/motherboard.vhdl)
+
+pushd $1
+python -m util.run_cocotb nrom cores.console.verify_nrom $C/nrom.vhdl
+# NROM-128, with horizontal mirroring
+python -m util.run_cocotb nrom cores.console.verify_nrom -gnrom_256=false -ghorizontal_mirroring=true $C/nrom.vhdl
+python -m util.run_cocotb motherboard cores.console.verify_motherboard "${MOTHERBOARD[@]}"
+python -m util.run_cocotb console cores.console.verify_console "${MOTHERBOARD[@]}" $C/nrom.vhdl $C/console.vhdl
+python -m util.run_cocotb console cores.console.verify_console -gnrom_256=false -ghorizontal_mirroring=true "${MOTHERBOARD[@]}" $C/nrom.vhdl $C/console.vhdl
+popd

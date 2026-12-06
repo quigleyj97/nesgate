@@ -82,6 +82,9 @@ class Probe:
     active_low: bool = False
     #: The phases it's compared at the end of
     phases: tuple[int, ...] = (1, 2)
+    #: The phases it's also compared at the end of in a write cycle that
+    #: follows a read (the netlist's R/W low, after a cycle with it high)
+    write_phases: tuple[int, ...] = ()
     #: Whether it's only compared at the end of the cycle after an opcode
     #: fetch, once the previous instruction has retired
     retired: bool = False
@@ -631,7 +634,7 @@ class NetlistComparison:
             raise ValueError("Two probes have the same name")
         dut = cpu.dut
         self._handles = {probe.name: _handle(dut, probe.path) for probe in probes}
-        self._by_phase = {phase: [probe for probe in probes if phase in probe.phases] for phase in (1, 2)}
+        self._by_phase = {phase: [probe for probe in probes if phase in probe.phases + probe.write_phases] for phase in (1, 2)}
         self._pins = {name: _handle(dut, port) for name, port in pins.items()}
         #: Whether to keep comparing after the first divergence (NETLIST_SURVEY)
         self.survey = bool(os.getenv("NETLIST_SURVEY"))
@@ -709,8 +712,11 @@ class NetlistComparison:
         expected = self._expected[cycle].phase(phase)
         retired = cycle > self._compare_from and self._expected[cycle - 1].bus.sync
         differences: list[tuple[str, int | None, int | None]] = []
+        write = not self._expected[cycle].bus.read and cycle > 0 and self._expected[cycle - 1].bus.read
         for probe in self._by_phase[phase]:
             if probe.retired and not retired:
+                continue
+            if phase not in probe.phases and not write:
                 continue
             ours = self._value(probe.name)
             if ours is not None:
@@ -758,7 +764,7 @@ class NetlistComparison:
 
         Returns the bus cycles, and the first divergence, if any."""
         compared = list(self.probes.values()) if probes is None else probes
-        self._by_phase = {phase: [probe for probe in compared if phase in probe.phases] for phase in (1, 2)}
+        self._by_phase = {phase: [probe for probe in compared if phase in probe.phases + probe.write_phases] for phase in (1, 2)}
         cpu = self.cpu
         # The last run's stimulus can have left a pin asserted
         cpu.release_pins()

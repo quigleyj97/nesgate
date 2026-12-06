@@ -36,7 +36,9 @@ use ieee.std_logic_1164.all;
 --! chip answers itself (`$4015`, and debug reads). Then the bits nothing
 --! drives keep what the bus last held, like the real bus's charge. That's
 --! modeled by a keeper latch, which is sampled every metaclock and fills in
---! the floating bits.
+--! the floating bits. The bus floats in Phi1 of a CPU write too, since the
+--! CPU only drives it in Phi2, so the data pins put out the bus's last byte
+--! until then (usually the store's operand's high byte), as on the die.
 --!
 --! A few registers drive it while they're written, too: reset grounds their
 --! input nodes, so a write during reset pulls those bits of the bus low,
@@ -875,7 +877,11 @@ begin
         else "11111111" when R4018 = '1' or R4019 = '1'
         else "01111111" when R401A = '1'
         else "00000000";
+    -- During a write, the pins are driven by the bus, but the CPU only drives
+    -- it during Phi2. Until then, unless the sprite DMA is writing its
+    -- buffer, nothing drives it, and the pins put out whatever it last held.
     floating_DB <= not register_read_DB when WR = '1' and RD = '1'
+        else "11111111" when RD = '0' and phi2 = '0' and SPR_PPU = '0'
         else "00000000";
     bus_DB <= drivers_DB and (keeper_DB or not floating_DB);
 

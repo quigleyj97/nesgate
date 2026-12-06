@@ -1,0 +1,17 @@
+#!/bin/bash
+
+set -x
+set -e
+
+# The motherboard is built from the 2A03 (which imports the 6502) and the 2C02,
+# so import those first
+"$(dirname "$0")/../ricoh_2a03/analyze" $1
+"$(dirname "$0")/../ricoh_2c02/analyze" $1
+
+FILES="../cores/console/motherboard.vhdl \
+    ../cores/console/nrom.vhdl \
+    ../cores/console/console.vhdl"
+
+pushd $1
+eval "$GHDL -i $FILES"
+popd
