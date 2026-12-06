@@ -18,6 +18,10 @@
 --! | Pixel clock | 25 MHz | The DVI controller, and reading the frame buffer |
 --! | Shift clock | 125 MHz | The TMDS serializer |
 --!
+--! Both PLLs take their dividers and their loop filter settings
+--! (`ICP_CURRENT`, `LPF_RESISTOR`, `MFG_ENABLE_FILTEROPAMP` and
+--! `MFG_GMCREF_SEL`, as attributes) from `ecppll`.
+--!
 --! CEA-861 asks for a 25.175 MHz pixel clock, so the display refreshes at
 --! 59.5 Hz, which displays accept. The NES runs at 60.1 frames a second
 --! regardless, and the frame buffer sits between the two, so now and then a
@@ -48,8 +52,9 @@
 --! reset until both PLLs lock, and for 2^16 metaclocks (1.5 ms) after.
 --!
 --! **LEDs.** LED 0 lights while the console runs (out of reset), LED 1 once
---! the frame capture has found the 2C02's vertical sync, and LEDs 4-7 show
---! the D-pad as the controller sees it.
+--! the frame capture has found the 2C02's vertical sync, LEDs 2 and 3 while
+--! the console's and the video's PLL are locked, and LEDs 4-7 show the D-pad
+--! as the controller sees it.
 --!
 --! The APU's channels aren't connected to anything yet.
 
@@ -196,6 +201,19 @@ architecture rtl of toplevel is
             LOCK: out std_ulogic
         );
     end component;
+
+    -- The PLLs' charge pump current and loop filter, as `ecppll` sets them.
+    -- nextpnr reads these from the instances' attributes (not generics), and
+    -- leaves each one zero without its attribute, which can keep a PLL from
+    -- locking.
+    attribute ICP_CURRENT: string;
+    attribute LPF_RESISTOR: string;
+    attribute MFG_ENABLE_FILTEROPAMP: string;
+    attribute MFG_GMCREF_SEL: string;
+    attribute ICP_CURRENT of console_pll, video_pll: label is "12";
+    attribute LPF_RESISTOR of console_pll, video_pll: label is "8";
+    attribute MFG_ENABLE_FILTEROPAMP of console_pll, video_pll: label is "1";
+    attribute MFG_GMCREF_SEL of console_pll, video_pll: label is "2";
 
     --! The ECP5 DDR output register: sends `D0` after the rising edge of
     --! `SCLK` and `D1` after the falling edge. A black box, like the PLL.
@@ -539,6 +557,7 @@ begin
 
     led(0) <= reset_button_n;
     led(1) <= capture_locked;
-    led(3 downto 2) <= (others => '0');
+    led(2) <= console_pll_locked;
+    led(3) <= video_pll_locked;
     led(7 downto 4) <= pad(7 downto 4);
 end architecture;
