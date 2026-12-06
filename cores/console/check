@@ -12,6 +12,7 @@ ENTITIES=(
     standard_controller
     frame_capture
     ntsc_palette
+    audio_mixer
 )
 
 "$(dirname "$0")/../../util/synth_check" "$1" "${ENTITIES[@]}"

@@ -96,6 +96,7 @@ testbench nrom cores.console.verify_nrom -gnrom_256=false -ghorizontal_mirroring
 testbench standard_controller cores.console.verify_standard_controller $C/standard_controller.vhdl
 testbench ntsc_palette cores.console.verify_ntsc_palette $C/ntsc_palette.vhdl
 testbench frame_capture cores.console.verify_frame_capture $C/frame_capture.vhdl
+testbench audio_mixer cores.console.verify_audio_mixer $C/audio_mixer.vhdl
 testbench motherboard cores.console.verify_motherboard "${MOTHERBOARD[@]}"
 testbench console cores.console.verify_console "${MOTHERBOARD[@]}" $C/nrom.vhdl $C/console.vhdl
 testbench console cores.console.verify_console -gnrom_256=false -ghorizontal_mirroring=true "${MOTHERBOARD[@]}" $C/nrom.vhdl $C/console.vhdl

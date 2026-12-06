@@ -16,6 +16,8 @@ The @ref console is the top-level core that connects everything together.
 - Video output
   - [x] @ref frame_capture
   - [x] @ref ntsc_palette
+- Audio output
+  - [x] @ref audio_mixer
 
 ## Video output
 
@@ -31,6 +33,15 @@ HDMI), two entities stand in for a TV:
 Neither shows emphasis (`$PPUMASK` bits 5-7), since the 2C02 core doesn't
 put those bits out.
 
+## Audio output
+
+The 2A03 turns its channels into sound with two DACs on the die, which the
+motherboard mixes and filters. For digital audio (the ULX3S target's HDMI),
+@ref audio_mixer stands in for them: it mixes the channels' levels with
+NESdev's lookup tables for the DACs, then filters the mix like the NES's
+output stage (high-pass at 90 Hz and 440 Hz, low-pass at 14 kHz), so that
+silence is 0. Its output is a 16-bit level on the @ref metaclock.
+
 ## Tests
 
 `harness.py` runs the clocks and the reset button, plugs a standard
@@ -44,7 +55,7 @@ CPU read rather than peeking at RAM.
 - The CIC lockout chip: the reset button drives `/RES` directly.
 - The expansion port: `OUT0`-`OUT2` come out, but its data lines (`$4016`
   and `$4017`'s D1 and D2) are left pulled up, so they read zero.
-- The cartridge's audio and EXP pins, and the analog mixing of the APU's
-  channels.
+- The cartridge's audio and EXP pins. The @ref audio_mixer mixes only the
+  APU's channels, from NESdev's tables rather than the DACs' circuit.
 - PRG RAM on NROM (only Family BASIC's board has it), and CHR RAM.
 - Other types of mappers

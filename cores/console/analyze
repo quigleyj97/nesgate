@@ -13,7 +13,8 @@ FILES="../cores/console/motherboard.vhdl \
     ../cores/console/console.vhdl \
     ../cores/console/standard_controller.vhdl \
     ../cores/console/frame_capture.vhdl \
-    ../cores/console/ntsc_palette.vhdl"
+    ../cores/console/ntsc_palette.vhdl \
+    ../cores/console/audio_mixer.vhdl"
 
 pushd $1
 eval "$GHDL -i $FILES"

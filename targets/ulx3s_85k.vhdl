@@ -1,8 +1,9 @@
 --! @file ulx3s_85k.vhdl
 --! @brief Synthesis top level for the ULX3S (ECP5-85k): the whole NES, with
---! HDMI video
+--! HDMI video and audio
 --! @details Runs the @ref console with an NROM cartridge whose ROMs are in
---! block RAM, and shows its picture as 640x480 DVI on the GPDI (HDMI) port.
+--! block RAM, and shows its picture as 640x480 HDMI on the GPDI port, with
+--! its sound.
 --!
 --! **Cartridge.** The ROMs come from the `cartridge_rom` package, which
 --! `synth` generates from an iNES file (`util/ines_to_vhdl.py`, the
@@ -15,7 +16,7 @@
 --! | Clock | Frequency | For |
 --! |---|---|---|
 --! | @ref metaclock | 42.857 MHz | The console. `CLK` toggles every metaclock, so it's 21.43 MHz, 0.23% under the NTSC NES's 21.477 MHz. |
---! | Pixel clock | 25 MHz | The DVI controller, and reading the frame buffer |
+--! | Pixel clock | 25 MHz | The HDMI controller, and reading the frame buffer |
 --! | Shift clock | 125 MHz | The TMDS serializer |
 --!
 --! Both PLLs take their dividers and their loop filter settings
@@ -29,7 +30,7 @@
 --!
 --! **Video.** The @ref frame_capture writes the 2C02's picture into a
 --! 256x240 frame buffer (block RAM, 6 bits a pixel), on the metaclock. The
---! @ref dvi_controller reads it on the pixel clock, doubling each pixel
+--! @ref hdmi_controller reads it on the pixel clock, doubling each pixel
 --! both ways (512x480), with a 64 pixel black border on each side, and the
 --! @ref ntsc_palette turns each colour into RGB. Emphasis isn't shown (see
 --! @ref frame_capture). Each TMDS lane goes through an `ODDRX1F` DDR
@@ -37,26 +38,30 @@
 --! `LVCMOS33D` in `ulx3s.lpf`, so each `gpdi_dp` pin drives its `gpdi_dn`
 --! partner with the complement.
 --!
---! **Buttons.** The buttons are controller 1, a @ref standard_controller,
---! except POWER, which is the console's reset button. That leaves six
---! buttons for the pad's eight, and nestest needs Start and Select, so A
---! and B aren't on any:
+--! **Audio.** The @ref audio_mixer mixes the APU's channels and filters them
+--! as the NES's audio output does, on the metaclock, and the
+--! @ref hdmi_controller samples the result at 48 kHz, averaging it over each
+--! sample, and sends it as stereo L-PCM with both channels the same. The
+--! pixel clock is exactly 25 MHz, so CTS is exactly 25000 for N = 6144.
+--!
+--! **Buttons.** The buttons are controller 1, a @ref standard_controller.
+--! There are seven for the pad's eight, so Select isn't on any:
 --!
 --! | Button | Controller 1 |
 --! |---|---|
---! | FIRE1 | Start |
---! | FIRE2 | Select |
+--! | FIRE1 | A |
+--! | FIRE2 | B |
+--! | POWER | Start |
 --! | UP, DOWN, LEFT, RIGHT | The D-pad |
 --!
---! Nothing is plugged into controller port 2. The console is also held in
---! reset until both PLLs lock, and for 2^16 metaclocks (1.5 ms) after.
+--! Nothing is plugged into controller port 2. No button is the reset
+--! button: the console is held in reset until both PLLs lock, and for 2^16
+--! metaclocks (1.5 ms) after.
 --!
 --! **LEDs.** LED 0 lights while the console runs (out of reset), LED 1 once
 --! the frame capture has found the 2C02's vertical sync, LEDs 2 and 3 while
 --! the console's and the video's PLL are locked, and LEDs 4-7 show the D-pad
 --! as the controller sees it.
---!
---! The APU's channels aren't connected to anything yet.
 
 library ieee;
 use ieee.std_logic_1164.all;
@@ -134,7 +139,19 @@ architecture rtl of toplevel is
             rgb: out std_ulogic_vector(23 downto 0)
         );
     end component;
-    component dvi_controller is
+    component audio_mixer is
+        port(
+            metaclock: in std_ulogic;
+            clock_CLK: in std_ulogic;
+            output_SQA: in std_ulogic_vector(3 downto 0);
+            output_SQB: in std_ulogic_vector(3 downto 0);
+            output_TRI: in std_ulogic_vector(3 downto 0);
+            output_RND: in std_ulogic_vector(3 downto 0);
+            output_DMC: in std_ulogic_vector(6 downto 0);
+            audio_level: out std_ulogic_vector(15 downto 0)
+        );
+    end component;
+    component hdmi_controller is
         generic (
             h_active: positive;
             h_front_porch: natural;
@@ -144,7 +161,12 @@ architecture rtl of toplevel is
             v_front_porch: natural;
             v_sync: positive;
             v_back_porch: natural;
-            positive_sync: boolean
+            positive_sync: boolean;
+            pixel_clock_frequency: positive;
+            audio_sample_rate: positive;
+            audio_clock_n: positive;
+            video_id_code: natural range 0 to 127;
+            wide_aspect: boolean
         );
         port (
             pixel_clock: in std_ulogic;
@@ -152,6 +174,9 @@ architecture rtl of toplevel is
             video_data: in std_ulogic_vector(23 downto 0);
             x: out natural range 0 to h_active + h_front_porch + h_sync + h_back_porch - 1;
             y: out natural range 0 to v_active + v_front_porch + v_sync + v_back_porch - 1;
+            audio_clock: in std_ulogic;
+            audio_left: in std_ulogic_vector(15 downto 0);
+            audio_right: in std_ulogic_vector(15 downto 0);
             lane_bits: out std_ulogic_vector(7 downto 0)
         );
     end component;
@@ -159,7 +184,8 @@ architecture rtl of toplevel is
     for controller_1: standard_controller use entity work.standard_controller;
     for capture: frame_capture use entity work.frame_capture;
     for palette: ntsc_palette use entity work.ntsc_palette;
-    for video: dvi_controller use entity work.dvi_controller;
+    for mixer: audio_mixer use entity work.audio_mixer;
+    for video: hdmi_controller use entity work.hdmi_controller;
 
     --! The ECP5 PLL. A black box: yosys maps it to the primitive.
     component EHXPLLL is
@@ -262,6 +288,16 @@ architecture rtl of toplevel is
     signal prg_rom_data: std_ulogic_vector(7 downto 0) := (others => '1');
     signal chr_rom_address: std_ulogic_vector(12 downto 0);
     signal chr_rom_data: std_ulogic_vector(7 downto 0) := (others => '1');
+    -- #endregion
+
+    -- #region Audio
+    signal output_SQA: std_ulogic_vector(3 downto 0);
+    signal output_SQB: std_ulogic_vector(3 downto 0);
+    signal output_TRI: std_ulogic_vector(3 downto 0);
+    signal output_RND: std_ulogic_vector(3 downto 0);
+    signal output_DMC: std_ulogic_vector(6 downto 0);
+    --! The mixed and filtered audio, on the metaclock
+    signal audio_level: std_ulogic_vector(15 downto 0);
     -- #endregion
 
     -- #region Video
@@ -398,8 +434,7 @@ begin
 
             buttons_meta <= btn;
             buttons_sync <= buttons_meta;
-            -- POWER is active low
-            reset_button_n <= power_on_done and buttons_sync(0);
+            reset_button_n <= power_on_done;
         end if;
     end process;
     -- #endregion
@@ -428,11 +463,11 @@ begin
             tint_TINT => open,
             pixel_color => pixel_color,
             pixel_POUT => open,
-            output_SQA => open,
-            output_SQB => open,
-            output_TRI => open,
-            output_RND => open,
-            output_DMC => open
+            output_SQA => output_SQA,
+            output_SQB => output_SQB,
+            output_TRI => output_TRI,
+            output_RND => output_RND,
+            output_DMC => output_DMC
         );
 
     process(metaclock)
@@ -444,14 +479,14 @@ begin
     end process;
 
     pad <= (
-        0 => '0',               -- A
-        1 => '0',               -- B
-        2 => buttons_sync(2),   -- Select: FIRE2
-        3 => buttons_sync(1),   -- Start: FIRE1
-        4 => buttons_sync(3),   -- Up
-        5 => buttons_sync(4),   -- Down
-        6 => buttons_sync(5),   -- Left
-        7 => buttons_sync(6)    -- Right
+        0 => buttons_sync(1),       -- A: FIRE1
+        1 => buttons_sync(2),       -- B: FIRE2
+        2 => '0',                   -- Select
+        3 => not buttons_sync(0),   -- Start: POWER, active low
+        4 => buttons_sync(3),       -- Up
+        5 => buttons_sync(4),       -- Down
+        6 => buttons_sync(5),       -- Left
+        7 => buttons_sync(6)        -- Right
     );
 
     controller_1: standard_controller
@@ -514,13 +549,27 @@ begin
     end process;
     -- #endregion
 
+    -- #region Audio
+    mixer: audio_mixer
+        port map(
+            metaclock => metaclock,
+            clock_CLK => clock_CLK,
+            output_SQA => output_SQA,
+            output_SQB => output_SQB,
+            output_TRI => output_TRI,
+            output_RND => output_RND,
+            output_DMC => output_DMC,
+            audio_level => audio_level
+        );
+    -- #endregion
+
     -- #region Video
     palette: ntsc_palette port map(color => frame_color, rgb => rgb);
 
     video_data <= rgb when x >= BORDER and x < BORDER + 512 and y < V_ACTIVE else (others => '0');
 
-    -- CEA-861 640x480p (VIC 1)
-    video: dvi_controller
+    -- CEA-861 640x480p (VIC 1), with 48 kHz audio
+    video: hdmi_controller
         generic map (
             h_active => H_ACTIVE,
             h_front_porch => 16,
@@ -530,7 +579,12 @@ begin
             v_front_porch => 10,
             v_sync => 2,
             v_back_porch => 33,
-            positive_sync => false
+            positive_sync => false,
+            pixel_clock_frequency => 25_000_000,
+            audio_sample_rate => 48_000,
+            audio_clock_n => 6144,
+            video_id_code => 1,
+            wide_aspect => false
         )
         port map (
             pixel_clock => pixel_clock,
@@ -538,6 +592,10 @@ begin
             video_data => video_data,
             x => x,
             y => y,
+            audio_clock => metaclock,
+            -- The NES is mono
+            audio_left => audio_level,
+            audio_right => audio_level,
             lane_bits => lane_bits
         );
 

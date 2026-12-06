@@ -22,26 +22,35 @@ IDCODE=0x41113043
 NES_ROM=${NES_ROM:-util/nestest.nes}
 python -m util.ines_to_vhdl "$NES_ROM" $BUILD_DIR/cartridge_rom.vhdl
 
-# Analyze toplevel
-pushd $BUILD_DIR
-    eval "$GHDL -i ./cartridge_rom.vhdl ../targets/ulx3s_85k.vhdl"
+# Synthesize, place and route a ULX3S target into build/<name>.ulx3s.bit.
+# Run from the build directory.
+# Usage: build_target <VHDL file> <top entity> <name>
+build_target() {
+    eval "$GHDL -i $1"
     # Bind only (-b), without linking a simulation executable. Several cores
     # have a core.vhdl, and with GHDL's LLVM/GCC backends they all compile to
     # the same core.o, so linking would pick up the wrong one. Synthesis only
-    # needs the analyzed library.
-    eval "$GHDL -m -b toplevel"
+    # needs the analyzed library. Vendor primitives (the ECP5's PLL and DDR
+    # registers) are unbound components, which GHDL warns about and passes
+    # through to yosys as black boxes.
+    eval "$GHDL -m -b $2"
 
     # Synthesize. GHDL emits a Verilog netlist for yosys to read, rather than
     # going through the ghdl-yosys-plugin, which has crashed on this design
     # (ASSERTION_ERROR in netlists.adb) in some OSS CAD Suite builds.
-    eval "$GHDL --synth --out=verilog toplevel" > ./toplevel.v
+    eval "$GHDL --synth --out=verilog $2" > ./$3.v
 
     # The ECP5 fabric has no internal tri-state buffers, so the design has none
     # either: the CPU's buses are explicit wired-ANDs (see bus_multiplexer). A
     # signal with several drivers is a mistake, and yosys only warns about
     # "multiple conflicting drivers" and produces a broken netlist, so make
     # that warning an error.
-    eval "$YOSYS -e 'conflicting drivers' -p 'read_verilog ./toplevel.v; hierarchy -top toplevel; debug synth_ecp5 -top toplevel -json ./toplevel.ulx3s.json'"
-    eval "$NEXTPNR --json ./toplevel.ulx3s.json --textcfg ./toplevel.ulx3s.config --lpf ../targets/ulx3s.lpf --85k --package CABGA381"
-    eval "$ECPPACK ./toplevel.ulx3s.config ./toplevel.ulx3s.bit --idcode $IDCODE"
+    eval "$YOSYS -e 'conflicting drivers' -p 'read_verilog ./$3.v; hierarchy -top $2; debug synth_ecp5 -top $2 -json ./$3.ulx3s.json'"
+    eval "$NEXTPNR --json ./$3.ulx3s.json --textcfg ./$3.ulx3s.config --lpf ../targets/ulx3s.lpf --85k --package CABGA381"
+    eval "$ECPPACK ./$3.ulx3s.config ./$3.ulx3s.bit --idcode $IDCODE"
+}
+
+pushd $BUILD_DIR
+    eval "$GHDL -i ./cartridge_rom.vhdl"
+    build_target ../targets/ulx3s_85k.vhdl toplevel toplevel
 popd
