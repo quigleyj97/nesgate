@@ -46,6 +46,12 @@ def run_cocotb_test(
     if write_stubs:
         test_modules.insert(0, "copra.integration.autostub")
         extra_env |= {"COPRA_STUB_DIR": str(build_dir), "COPRA_STUB_FILENAME": stub.name}
+        # Copra's stub is written by a cocotb test, which a COCOTB_TEST_FILTER
+        # would skip, so let it through too. cocotb searches each test's full
+        # name. The runner takes this variable from os.environ over extra_env.
+        test_filter = os.getenv("COCOTB_TEST_FILTER")
+        if test_filter:
+            os.environ["COCOTB_TEST_FILTER"] = rf"(?:{test_filter})|^copra\.integration\.autostub\.copra_autostub$"
 
     results_xml = runner.test(
         hdl_toplevel=toplevel_name,
