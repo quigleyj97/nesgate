@@ -1,0 +1,14 @@
+#!/bin/bash
+
+set -x
+set -e
+
+FILES="../cores/usb_host/usb_definitions.vhdl \
+    ../cores/usb_host/usb_transmitter.vhdl \
+    ../cores/usb_host/usb_receiver.vhdl \
+    ../cores/usb_host/usb_host.vhdl \
+    ../cores/usb_host/gamepad_report.vhdl"
+
+pushd $1
+eval "$GHDL -i $FILES"
+popd

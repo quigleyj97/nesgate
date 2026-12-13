@@ -1,9 +1,9 @@
 --! @file ulx3s_85k.vhdl
 --! @brief Synthesis top level for the ULX3S (ECP5-85k): the whole NES, with
---! HDMI video and audio
+--! HDMI video and audio, and a USB gamepad
 --! @details Runs the @ref console with an NROM cartridge whose ROMs are in
 --! block RAM, and shows its picture as 640x480 HDMI on the GPDI port, with
---! its sound.
+--! its sound. A USB gamepad on US2 is controller 1, along with the buttons.
 --!
 --! **Cartridge.** The ROMs come from the `cartridge_rom` package, which
 --! `synth` generates from an iNES file (`util/ines_to_vhdl.py`, the
@@ -54,6 +54,19 @@
 --! | POWER | Start |
 --! | UP, DOWN, LEFT, RIGHT | The D-pad |
 --!
+--! **USB gamepad.** A low-speed USB gamepad on US2 (through an OTG adapter)
+--! is controller 1 too: a button pressed on either is pressed. The
+--! @ref usb_host runs on the metaclock, and the @ref gamepad_report reads
+--! its reports with the DragonRise SNES-style gamepad's layout (`0079:0011`;
+--! another gamepad needs its own generics), giving its D-pad, A, B, Select
+--! and Start. US2's D+ and D- go to the FPGA through 27 Ω resistors, each on
+--! two pins: `usb_fpga_bd_dp`/`usb_fpga_bd_dn`, single-ended and
+--! bidirectional (a `BB` buffer each, which drives the pin while `T` is
+--! low), and a differential input pair this doesn't use. Each line also has
+--! a pin, `usb_fpga_pu_dp`/`usb_fpga_pu_dn`, that pulls it up when high (1.1
+--! kΩ and a diode, for a device) or down when low (15 kΩ and a diode, for a
+--! host), so this drives both low. The board powers US2's VBUS.
+--!
 --! Nothing is plugged into controller port 2. No button is the reset
 --! button: the console is held in reset until both PLLs lock, and for 2^16
 --! metaclocks (1.5 ms) after.
@@ -61,7 +74,7 @@
 --! **LEDs.** LED 0 lights while the console runs (out of reset), LED 1 once
 --! the frame capture has found the 2C02's vertical sync, LEDs 2 and 3 while
 --! the console's and the video's PLL are locked, and LEDs 4-7 show the D-pad
---! as the controller sees it.
+--! as the controller sees it, from the buttons or the USB gamepad.
 
 library ieee;
 use ieee.std_logic_1164.all;
@@ -78,7 +91,13 @@ entity toplevel is
         btn: in std_ulogic_vector(6 downto 0);
         --! The GPDI lanes' positive pins: TMDS channels 0-2 (blue, green,
         --! red), then the TMDS clock
-        gpdi_dp: out std_ulogic_vector(3 downto 0)
+        gpdi_dp: out std_ulogic_vector(3 downto 0);
+        --! US2's D+ and D-
+        usb_fpga_bd_dp: inout std_ulogic;
+        usb_fpga_bd_dn: inout std_ulogic;
+        --! US2's pull-ups (high) and pull-downs (low)
+        usb_fpga_pu_dp: out std_ulogic;
+        usb_fpga_pu_dn: out std_ulogic
     );
 end entity;
 
@@ -180,8 +199,50 @@ architecture rtl of toplevel is
             lane_bits: out std_ulogic_vector(7 downto 0)
         );
     end component;
+    component usb_host is
+        generic (
+            clock_frequency: positive
+        );
+        port (
+            clock: in std_ulogic;
+            reset: in std_ulogic;
+            dp_in: in std_ulogic;
+            dn_in: in std_ulogic;
+            dp_out: out std_ulogic;
+            dn_out: out std_ulogic;
+            output_enable: out std_ulogic;
+            connected: out std_ulogic;
+            report_data: out std_ulogic_vector(63 downto 0);
+            report_length: out natural range 0 to 8;
+            report_valid: out std_ulogic
+        );
+    end component;
+    component gamepad_report is
+        generic (
+            x_byte: natural range 0 to 7;
+            y_byte: natural range 0 to 7;
+            a_byte: natural range 0 to 7;
+            a_bit: natural range 0 to 7;
+            b_byte: natural range 0 to 7;
+            b_bit: natural range 0 to 7;
+            select_byte: natural range 0 to 7;
+            select_bit: natural range 0 to 7;
+            start_byte: natural range 0 to 7;
+            start_bit: natural range 0 to 7
+        );
+        port (
+            clock: in std_ulogic;
+            connected: in std_ulogic;
+            report_data: in std_ulogic_vector(63 downto 0);
+            report_length: in natural range 0 to 8;
+            report_valid: in std_ulogic;
+            buttons: out std_ulogic_vector(7 downto 0)
+        );
+    end component;
     for nes: console use entity work.console;
     for controller_1: standard_controller use entity work.standard_controller;
+    for usb: usb_host use entity work.usb_host;
+    for gamepad: gamepad_report use entity work.gamepad_report;
     for capture: frame_capture use entity work.frame_capture;
     for palette: ntsc_palette use entity work.ntsc_palette;
     for mixer: audio_mixer use entity work.audio_mixer;
@@ -252,6 +313,17 @@ architecture rtl of toplevel is
             Q: out std_ulogic
         );
     end component;
+
+    --! The ECP5 bidirectional I/O buffer: drives `B` with `I` while `T` is
+    --! low, and puts the pin's level on `O`. A black box, like the PLL.
+    component BB is
+        port (
+            I: in std_ulogic;
+            T: in std_ulogic;
+            O: out std_ulogic;
+            B: inout std_ulogic
+        );
+    end component;
     -- #endregion
 
     -- #region Clocks and reset
@@ -278,9 +350,28 @@ architecture rtl of toplevel is
     signal buttons_sync: std_ulogic_vector(6 downto 0) := (0 => '1', others => '0');
     --! Controller 1's buttons: A, B, Select, Start, Up, Down, Left, Right
     signal pad: std_ulogic_vector(7 downto 0);
+    --! The board's buttons, in the same order
+    signal board_pad: std_ulogic_vector(7 downto 0);
     signal out_pins: std_ulogic_vector(2 downto 0);
     signal controller_1_clock: std_ulogic;
     signal controller_1_data: std_ulogic_vector(4 downto 0);
+    -- #endregion
+
+    -- #region USB gamepad
+    signal usb_reset: std_ulogic;
+    signal usb_dp_in: std_ulogic;
+    signal usb_dn_in: std_ulogic;
+    signal usb_dp_out: std_ulogic;
+    signal usb_dn_out: std_ulogic;
+    signal usb_output_enable: std_ulogic;
+    --! The buffers' `T`: high to let go of the pins
+    signal usb_release: std_ulogic;
+    signal usb_connected: std_ulogic;
+    signal usb_report: std_ulogic_vector(63 downto 0);
+    signal usb_report_length: natural range 0 to 8;
+    signal usb_report_valid: std_ulogic;
+    --! The gamepad's buttons, in controller 1's order
+    signal usb_pad: std_ulogic_vector(7 downto 0);
     -- #endregion
 
     -- #region Cartridge
@@ -478,7 +569,7 @@ begin
         end if;
     end process;
 
-    pad <= (
+    board_pad <= (
         0 => buttons_sync(1),       -- A: FIRE1
         1 => buttons_sync(2),       -- B: FIRE2
         2 => '0',                   -- Select
@@ -488,6 +579,7 @@ begin
         6 => buttons_sync(5),       -- Left
         7 => buttons_sync(6)        -- Right
     );
+    pad <= board_pad or usb_pad;
 
     controller_1: standard_controller
         port map(
@@ -496,6 +588,61 @@ begin
             strobe => out_pins(0),
             clock => controller_1_clock,
             controller_data => controller_1_data
+        );
+    -- #endregion
+
+    -- #region USB gamepad
+    -- Held in reset with the console
+    usb_reset <= not reset_button_n;
+
+    usb: usb_host
+        generic map (
+            -- The metaclock, 42.857 MHz
+            clock_frequency => 42_857_143
+        )
+        port map (
+            clock => metaclock,
+            reset => usb_reset,
+            dp_in => usb_dp_in,
+            dn_in => usb_dn_in,
+            dp_out => usb_dp_out,
+            dn_out => usb_dn_out,
+            output_enable => usb_output_enable,
+            connected => usb_connected,
+            report_data => usb_report,
+            report_length => usb_report_length,
+            report_valid => usb_report_valid
+        );
+
+    usb_release <= not usb_output_enable;
+    usb_dp_pin: BB port map (I => usb_dp_out, T => usb_release, O => usb_dp_in, B => usb_fpga_bd_dp);
+    usb_dn_pin: BB port map (I => usb_dn_out, T => usb_release, O => usb_dn_in, B => usb_fpga_bd_dn);
+
+    -- A host pulls both lines down
+    usb_fpga_pu_dp <= '0';
+    usb_fpga_pu_dn <= '0';
+
+    -- The DragonRise SNES-style gamepad's layout (0079:0011)
+    gamepad: gamepad_report
+        generic map (
+            x_byte => 3,
+            y_byte => 4,
+            a_byte => 5,
+            a_bit => 5,
+            b_byte => 5,
+            b_bit => 6,
+            select_byte => 6,
+            select_bit => 4,
+            start_byte => 6,
+            start_bit => 5
+        )
+        port map (
+            clock => metaclock,
+            connected => usb_connected,
+            report_data => usb_report,
+            report_length => usb_report_length,
+            report_valid => usb_report_valid,
+            buttons => usb_pad
         );
     -- #endregion
 

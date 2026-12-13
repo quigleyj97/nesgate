@@ -1,0 +1,23 @@
+#!/bin/bash
+
+set -x
+set -e
+
+source $1/util/testbench.sh
+
+D=./cores/usb_host
+# 12 MHz is 8 clocks a bit; the default is the ULX3S target's metaclock
+FAST="-gclock_frequency=12000000"
+
+pushd $1
+testbench usb_transmitter cores.usb_host.verify_usb_transmitter $FAST $D/usb_definitions.vhdl $D/usb_transmitter.vhdl
+testbench usb_transmitter cores.usb_host.verify_usb_transmitter $D/usb_definitions.vhdl $D/usb_transmitter.vhdl
+testbench usb_receiver cores.usb_host.verify_usb_receiver $FAST $D/usb_definitions.vhdl $D/usb_receiver.vhdl
+testbench usb_receiver cores.usb_host.verify_usb_receiver $D/usb_definitions.vhdl $D/usb_receiver.vhdl
+# Short frames and waits, to keep the simulation quick
+HOST="-gframe_rate=4000 -gattach_frames=3 -greset_frames=2 -grecovery_frames=2 -grequest_gap_frames=2 -gpoll_frames=2"
+HOST_SOURCES=($D/usb_definitions.vhdl $D/usb_transmitter.vhdl $D/usb_receiver.vhdl $D/usb_host.vhdl)
+testbench usb_host cores.usb_host.verify_usb_host $FAST $HOST "${HOST_SOURCES[@]}"
+testbench usb_host cores.usb_host.verify_usb_host $HOST "${HOST_SOURCES[@]}"
+testbench gamepad_report cores.usb_host.verify_gamepad_report $D/gamepad_report.vhdl
+popd

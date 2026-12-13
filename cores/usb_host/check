@@ -1,0 +1,15 @@
+#!/bin/bash
+
+# Check that every entity in this core analyzes and synthesizes on its own.
+# Run by `verify` after every core has been imported. $1 is the build directory.
+
+set -e
+
+ENTITIES=(
+    usb_transmitter
+    usb_receiver
+    usb_host
+    gamepad_report
+)
+
+"$(dirname "$0")/../../util/synth_check" "$1" "${ENTITIES[@]}"

@@ -21,6 +21,9 @@ The variant officially supported is the ECP5 85F, but nextpnr shows that I am
 using less than a quarter of the die so far. That means the cheaper 45F and 25F
 variants are likely also supported, but I haven't tested them.
 
+A USB gamepad on the US2 port (through an OTG adapter) is controller 1, as well
+as the buttons: see @ref UsbHost.
+
 ## Possible future support
 
 I'm open to supporting other boards. ice40 would be a challenge, given it's
