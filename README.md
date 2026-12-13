@@ -51,6 +51,7 @@ and the cartridge boards that plug into it.
 Currently supported mappers:
 
 - NROM (mapper 0), in the console core
+- SxROM, the boards with the MMC1 (mapper 1), in the console core
 
 ### Utility Cores
 

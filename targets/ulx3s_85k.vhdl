@@ -1,15 +1,18 @@
 --! @file ulx3s_85k.vhdl
 --! @brief Synthesis top level for the ULX3S (ECP5-85k): the whole NES, with
 --! HDMI video and audio, and a USB gamepad
---! @details Runs the @ref console with an NROM cartridge whose ROMs are in
---! block RAM, and shows its picture as 640x480 HDMI on the GPDI port, with
+--! @details Runs the @ref console with a cartridge whose ROMs are in block
+--! RAM, and shows its picture as 640x480 HDMI on the GPDI port, with
 --! its sound. A USB gamepad on US2 is controller 1, along with the buttons.
 --!
 --! **Cartridge.** The ROMs come from the `cartridge_rom` package, which
 --! `synth` generates from an iNES file (`util/ines_to_vhdl.py`, the
---! `NES_ROM` variable, `util/nestest.nes` by default). Its mirroring and
---! size set the console's generics. Each ROM answers its address a
---! @ref metaclock after it changes, as the motherboard's RAMs do.
+--! `NES_ROM` variable, `util/nestest.nes` by default). It also sets the
+--! console's generics: the mapper (NROM or the MMC1) and its board's options.
+--! A ROM ignores the address bits above its size. Each answers its address
+--! two @ref metaclock cycles after it changes: one to read the block RAMs,
+--! and one to pick between them, since a big ROM takes over a hundred, and
+--! doing both in one cycle misses timing.
 --!
 --! **Clocks.** Two PLLs make three clocks from the 25 MHz oscillator:
 --!
@@ -45,13 +48,14 @@
 --! pixel clock is exactly 25 MHz, so CTS is exactly 25000 for N = 6144.
 --!
 --! **Buttons.** The buttons are controller 1, a @ref standard_controller.
---! There are seven for the pad's eight, so Select isn't on any:
+--! POWER is the console's reset button instead, which leaves six for the
+--! pad's eight, so Select and Start are only on the USB gamepad:
 --!
---! | Button | Controller 1 |
+--! | Button | NES |
 --! |---|---|
 --! | FIRE1 | A |
 --! | FIRE2 | B |
---! | POWER | Start |
+--! | POWER | The reset button |
 --! | UP, DOWN, LEFT, RIGHT | The D-pad |
 --!
 --! **USB gamepad.** A low-speed USB gamepad on US2 (through an OTG adapter)
@@ -67,9 +71,12 @@
 --! kΩ and a diode, for a device) or down when low (15 kΩ and a diode, for a
 --! host), so this drives both low. The board powers US2's VBUS.
 --!
---! Nothing is plugged into controller port 2. No button is the reset
---! button: the console is held in reset until both PLLs lock, and for 2^16
---! metaclocks (1.5 ms) after.
+--! Nothing is plugged into controller port 2.
+--!
+--! **Reset.** The console is held in reset until both PLLs lock and while
+--! POWER is pressed, and for 2^16 metaclocks (1.5 ms) after, which also
+--! keeps the button's bounces from giving the chips resets too short for
+--! them. POWER doesn't reset the USB host, so the gamepad stays connected.
 --!
 --! **LEDs.** LED 0 lights while the console runs (out of reset), LED 1 once
 --! the frame capture has found the 2C02's vertical sync, LEDs 2 and 3 while
@@ -105,8 +112,13 @@ architecture rtl of toplevel is
     -- #region Components
     component console is
         generic(
+            mapper: natural range 0 to 1;
             nrom_256: boolean;
-            horizontal_mirroring: boolean
+            horizontal_mirroring: boolean;
+            prg_ram_size: natural;
+            chr_ram: boolean;
+            prg_rom_512k: boolean;
+            prg_unbanked: boolean
         );
         port(
             metaclock: in std_ulogic;
@@ -117,9 +129,9 @@ architecture rtl of toplevel is
             controller_2_clock: out std_ulogic;
             controller_1_data: in std_ulogic_vector(4 downto 0);
             controller_2_data: in std_ulogic_vector(4 downto 0);
-            prg_rom_address: out std_ulogic_vector(14 downto 0);
+            prg_rom_address: out std_ulogic_vector(18 downto 0);
             prg_rom_data: in std_ulogic_vector(7 downto 0);
-            chr_rom_address: out std_ulogic_vector(12 downto 0);
+            chr_rom_address: out std_ulogic_vector(16 downto 0);
             chr_rom_data: in std_ulogic_vector(7 downto 0);
             dac_level_L: out std_ulogic_vector(9 downto 0);
             tint_TINT: out std_ulogic;
@@ -337,10 +349,10 @@ architecture rtl of toplevel is
     signal clock_CLK: std_ulogic := '0';
     --! Both PLLs' locks, synchronized to the metaclock
     signal locked_sync: std_ulogic_vector(1 downto 0) := (others => '0');
-    --! Counts metaclocks once the PLLs lock, holding the console in reset
-    --! until it's done
-    signal power_on_count: unsigned(15 downto 0) := (others => '0');
-    signal power_on_done: std_ulogic := '0';
+    --! Counts metaclocks once the PLLs lock and POWER is released, holding
+    --! the console in reset until it's done
+    signal reset_count: unsigned(15 downto 0) := (others => '0');
+    signal reset_done: std_ulogic := '0';
     signal reset_button_n: std_ulogic := '0';
     -- #endregion
 
@@ -375,9 +387,13 @@ architecture rtl of toplevel is
     -- #endregion
 
     -- #region Cartridge
-    signal prg_rom_address: std_ulogic_vector(14 downto 0);
+    signal prg_rom_address: std_ulogic_vector(18 downto 0);
+    --! The PRG ROM's byte, a metaclock before the console gets it
+    signal prg_rom_read: std_ulogic_vector(7 downto 0) := (others => '1');
     signal prg_rom_data: std_ulogic_vector(7 downto 0) := (others => '1');
-    signal chr_rom_address: std_ulogic_vector(12 downto 0);
+    signal chr_rom_address: std_ulogic_vector(16 downto 0);
+    --! The CHR ROM's byte, a metaclock before the console gets it
+    signal chr_rom_read: std_ulogic_vector(7 downto 0) := (others => '1');
     signal chr_rom_data: std_ulogic_vector(7 downto 0) := (others => '1');
     -- #endregion
 
@@ -513,19 +529,19 @@ begin
             clock_CLK <= not clock_CLK;
 
             locked_sync <= (console_pll_locked and video_pll_locked) & locked_sync(1);
-            if locked_sync(0) = '0' then
-                power_on_count <= (others => '0');
-                power_on_done <= '0';
-            elsif power_on_done = '0' then
-                power_on_count <= power_on_count + 1;
-                if power_on_count = (power_on_count'range => '1') then
-                    power_on_done <= '1';
+            if locked_sync(0) = '0' or buttons_sync(0) = '0' then
+                reset_count <= (others => '0');
+                reset_done <= '0';
+            elsif reset_done = '0' then
+                reset_count <= reset_count + 1;
+                if reset_count = (reset_count'range => '1') then
+                    reset_done <= '1';
                 end if;
             end if;
 
             buttons_meta <= btn;
             buttons_sync <= buttons_meta;
-            reset_button_n <= power_on_done;
+            reset_button_n <= reset_done;
         end if;
     end process;
     -- #endregion
@@ -533,8 +549,13 @@ begin
     -- #region Console
     nes: console
         generic map(
+            mapper => MAPPER,
             nrom_256 => NROM_256,
-            horizontal_mirroring => HORIZONTAL_MIRRORING
+            horizontal_mirroring => HORIZONTAL_MIRRORING,
+            prg_ram_size => PRG_RAM_SIZE,
+            chr_ram => CHR_RAM,
+            prg_rom_512k => PRG_ROM_512K,
+            prg_unbanked => PRG_UNBANKED
         )
         port map(
             metaclock => metaclock,
@@ -564,8 +585,10 @@ begin
     process(metaclock)
     begin
         if rising_edge(metaclock) then
-            prg_rom_data <= PRG_ROM(to_integer(unsigned(prg_rom_address)) mod PRG_ROM'length);
-            chr_rom_data <= CHR_ROM(to_integer(unsigned(chr_rom_address)));
+            prg_rom_read <= PRG_ROM(to_integer(unsigned(prg_rom_address)) mod PRG_ROM'length);
+            chr_rom_read <= CHR_ROM(to_integer(unsigned(chr_rom_address)) mod CHR_ROM'length);
+            prg_rom_data <= prg_rom_read;
+            chr_rom_data <= chr_rom_read;
         end if;
     end process;
 
@@ -573,7 +596,7 @@ begin
         0 => buttons_sync(1),       -- A: FIRE1
         1 => buttons_sync(2),       -- B: FIRE2
         2 => '0',                   -- Select
-        3 => not buttons_sync(0),   -- Start: POWER, active low
+        3 => '0',                   -- Start
         4 => buttons_sync(3),       -- Up
         5 => buttons_sync(4),       -- Down
         6 => buttons_sync(5),       -- Left
@@ -592,8 +615,8 @@ begin
     -- #endregion
 
     -- #region USB gamepad
-    -- Held in reset with the console
-    usb_reset <= not reset_button_n;
+    -- Not reset by POWER, so the gamepad stays connected
+    usb_reset <= not locked_sync(0);
 
     usb: usb_host
         generic map (

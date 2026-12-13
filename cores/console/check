@@ -8,6 +8,8 @@ set -e
 ENTITIES=(
     motherboard
     nrom
+    mmc1
+    sxrom
     console
     standard_controller
     frame_capture

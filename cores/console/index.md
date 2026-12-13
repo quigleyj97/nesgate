@@ -11,6 +11,7 @@ The @ref console is the top-level core that connects everything together.
 - [x] @ref console
 - Mappers
   - [x] @ref nrom (mapper 0)
+  - [x] @ref sxrom (mapper 1), with the @ref mmc1
 - Peripherals
   - [x] @ref standard_controller
 - Video output
@@ -18,6 +19,19 @@ The @ref console is the top-level core that connects everything together.
   - [x] @ref ntsc_palette
 - Audio output
   - [x] @ref audio_mixer
+
+## Mappers
+
+Each mapper is a cartridge board on the motherboard's cartridge connector. The
+@ref console entity's `mapper` generic picks the board, and the rest of its
+generics are the boards' options. A board's RAMs are inside it, and its ROMs
+are outside the console, on the `prg_rom_*` and `chr_rom_*` ports.
+
+`util/ines_to_vhdl.py` turns an iNES or NES 2.0 file into a package with the
+ROMs' contents and the generics, for a synthesis top level. An iNES header
+can't tell the SxROM boards with more than 8 KiB of PRG RAM (SOROM, SXROM and
+SZROM) from the others unless its PRG RAM byte is set, so those games need a
+NES 2.0 header.
 
 ## Video output
 
@@ -47,8 +61,8 @@ silence is 0. Its output is a 16-bit level on the @ref metaclock.
 `harness.py` runs the clocks and the reset button, plugs a standard
 controller into each port, and records every CPU cycle as `M2` falls. Test
 programs (`programs.py`, built with its small assembler) write their results
-to `$6000`, which nothing on the board answers, so the tests check what the
-CPU read rather than peeking at RAM.
+to `$6000`, which nothing on an NROM board answers (on SxROM it's PRG RAM),
+so the tests check what the CPU read rather than peeking at RAM.
 
 ## Not modeled
 
@@ -57,5 +71,8 @@ CPU read rather than peeking at RAM.
   and `$4017`'s D1 and D2) are left pulled up, so they read zero.
 - The cartridge's audio and EXP pins. The @ref audio_mixer mixes only the
   APU's channels, from NESdev's tables rather than the DACs' circuit.
-- PRG RAM on NROM (only Family BASIC's board has it), and CHR RAM.
+- PRG RAM on NROM (only Family BASIC's board has it), and CHR RAM on it.
+- The battery that keeps some SxROM boards' PRG RAM: it starts zeroed at
+  power-on, so saved games are lost.
+- The MMC1A (mapper 155), which can't disable the PRG RAM.
 - Other types of mappers

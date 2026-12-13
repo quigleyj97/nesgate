@@ -93,11 +93,25 @@ pushd $1
 testbench nrom cores.console.verify_nrom $C/nrom.vhdl
 # NROM-128, with horizontal mirroring
 testbench nrom cores.console.verify_nrom -gnrom_256=false -ghorizontal_mirroring=true $C/nrom.vhdl
+testbench mmc1 cores.console.verify_mmc1 $C/mmc1.vhdl
+SXROM=($C/mmc1.vhdl $C/sxrom.vhdl)
+# SKROM and SLROM (8 KiB of PRG RAM, or none, and CHR ROM), SZROM, SNROM,
+# SOROM, SUROM, SXROM, then SEROM
+testbench sxrom cores.console.verify_sxrom "${SXROM[@]}"
+testbench sxrom cores.console.verify_sxrom -gprg_ram_size=0 "${SXROM[@]}"
+testbench sxrom cores.console.verify_sxrom -gprg_ram_size=16384 "${SXROM[@]}"
+testbench sxrom cores.console.verify_sxrom -gchr_ram=true "${SXROM[@]}"
+testbench sxrom cores.console.verify_sxrom -gprg_ram_size=16384 -gchr_ram=true "${SXROM[@]}"
+testbench sxrom cores.console.verify_sxrom -gchr_ram=true -gprg_rom_512k=true "${SXROM[@]}"
+testbench sxrom cores.console.verify_sxrom -gprg_ram_size=32768 -gchr_ram=true -gprg_rom_512k=true "${SXROM[@]}"
+testbench sxrom cores.console.verify_sxrom -gprg_ram_size=0 -gprg_unbanked=true "${SXROM[@]}"
 testbench standard_controller cores.console.verify_standard_controller $C/standard_controller.vhdl
 testbench ntsc_palette cores.console.verify_ntsc_palette $C/ntsc_palette.vhdl
 testbench frame_capture cores.console.verify_frame_capture $C/frame_capture.vhdl
 testbench audio_mixer cores.console.verify_audio_mixer $C/audio_mixer.vhdl
 testbench motherboard cores.console.verify_motherboard "${MOTHERBOARD[@]}"
-testbench console cores.console.verify_console "${MOTHERBOARD[@]}" $C/nrom.vhdl $C/console.vhdl
-testbench console cores.console.verify_console -gnrom_256=false -ghorizontal_mirroring=true "${MOTHERBOARD[@]}" $C/nrom.vhdl $C/console.vhdl
+testbench console cores.console.verify_console "${MOTHERBOARD[@]}" $C/nrom.vhdl "${SXROM[@]}" $C/console.vhdl
+testbench console cores.console.verify_console -gnrom_256=false -ghorizontal_mirroring=true "${MOTHERBOARD[@]}" $C/nrom.vhdl "${SXROM[@]}" $C/console.vhdl
+# With an SNROM cartridge
+testbench console cores.console.verify_console_sxrom -gmapper=1 -gchr_ram=true "${MOTHERBOARD[@]}" $C/nrom.vhdl "${SXROM[@]}" $C/console.vhdl
 popd

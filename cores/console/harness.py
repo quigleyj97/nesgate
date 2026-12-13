@@ -9,12 +9,13 @@ The harness plays the part of the world outside the board:
 - It records every CPU bus cycle as `M2` falls, from the board's view of the
   pins: the address and R/W the board holds, and the byte on the data bus.
   A program reports its results by writing them to `RESULTS`, which nothing
-  on an NROM board answers, so tests can check what the CPU computed without
-  peeking at RAM.
+  on an NROM board answers (on SxROM it's PRG RAM), so tests can check what
+  the CPU computed without peeking at RAM.
 
 Subclasses supply the cartridge: `MotherboardHarness` models an NROM
 cartridge in Python on the motherboard's connector, and `ConsoleHarness`
-answers the NROM board's ROM ports.
+answers the ROM ports of the board in the design. Both answer as late as the
+ULX3S target's block RAM does (`ROM_LATENCY`).
 """
 
 from collections.abc import Callable, Iterable
@@ -29,6 +30,8 @@ from cocotb.triggers import FallingEdge, First, ReadOnly, RisingEdge, Timer
 METACLOCK_NS = 2
 #: `CLK` toggles every metaclock cycle
 CLK_NS = 2 * METACLOCK_NS
+#: How long after its address a ROM answers, in metaclock cycles
+ROM_LATENCY = 2
 #: A CPU cycle is twelve `CLK` cycles
 CPU_CYCLE_NS = 12 * CLK_NS
 #: Where programs write their results
@@ -182,6 +185,23 @@ class BoardHarness:
     def _start_cartridge(self):
         raise NotImplementedError
 
+    def _serve_rom(self, address: Any, data: Any, contents: Callable[[], bytearray]):
+        """Answer `address` on `data` from a ROM, `ROM_LATENCY` metaclock
+        cycles later. A ROM ignores the address bits above its size."""
+
+        async def answer(byte: int):
+            # Between metaclock edges, so there's no question which one
+            # samples it first
+            await Timer(ROM_LATENCY * METACLOCK_NS + METACLOCK_NS // 2, unit="ns")
+            data.value = byte
+
+        def update():
+            rom, value = contents(), address.value
+            cocotb.start_soon(answer(rom[int(value) % len(rom)] if value.is_resolvable else 0xFF))
+
+        update()
+        cocotb.start_soon(self._serve(update, address))
+
     async def _serve(self, update: Callable[[], None], *signals: Any):
         """Call `update` whenever any of `signals` changes."""
         while True:
@@ -275,7 +295,8 @@ class Assembler:
 
 class Cartridge:
     """An NROM cartridge's ROMs: 32 KiB of PRG (16 KiB mirrored for NROM-128)
-    and 8 KiB of CHR."""
+    and 8 KiB of CHR. Another board's test can replace either with its own,
+    of any power of two."""
 
     def __init__(self):
         self.prg = bytearray(0x8000)
@@ -312,38 +333,36 @@ class MotherboardHarness(BoardHarness):
     def _start_cartridge(self):
         dut = self.dut
         dut.cart_n_IRQ.value = 1
-        self._serve_prg()
-        self._serve_chr()
-        cocotb.start_soon(self._serve(self._serve_prg, dut.cart_cpu_address, dut.cart_n_ROMSEL))
-        cocotb.start_soon(self._serve(self._serve_chr, dut.cart_ppu_address, dut.cart_n_RD))
+        # The board ignores the ROMs' data while they're not enabled
+        self._serve_rom(dut.cart_cpu_address, dut.cart_cpu_data_in, lambda: self.cartridge.prg)
+        self._serve_rom(dut.cart_ppu_address, dut.cart_ppu_data_in, lambda: self.cartridge.chr)
+        self._enable_prg()
+        self._enable_chr()
+        cocotb.start_soon(self._serve(self._enable_prg, dut.cart_n_ROMSEL))
+        cocotb.start_soon(self._serve(self._enable_chr, dut.cart_ppu_address, dut.cart_n_RD))
 
-    def _serve_prg(self):
-        dut = self.dut
-        address, n_romsel = dut.cart_cpu_address.value, dut.cart_n_ROMSEL.value
-        selected = address.is_resolvable and n_romsel.is_resolvable and int(n_romsel) == 0
-        dut.cart_cpu_data_enable.value = int(selected)
-        dut.cart_cpu_data_in.value = self.cartridge.prg[int(address)] if selected else 0xFF
+    def _enable_prg(self):
+        n_romsel = self.dut.cart_n_ROMSEL.value
+        self.dut.cart_cpu_data_enable.value = int(n_romsel.is_resolvable and int(n_romsel) == 0)
 
-    def _serve_chr(self):
+    def _enable_chr(self):
         dut = self.dut
         address, n_rd = dut.cart_ppu_address.value, dut.cart_n_RD.value
         if not address.is_resolvable:
             dut.cart_ppu_data_enable.value = 0
-            dut.cart_ppu_data_in.value = 0xFF
             dut.cart_CIRAM_A10.value = 0
             dut.cart_CIRAM_n_CE.value = 1
             return
         pa = int(address)
         selected = n_rd.is_resolvable and int(n_rd) == 0 and not pa & 0x2000
         dut.cart_ppu_data_enable.value = int(selected)
-        dut.cart_ppu_data_in.value = self.cartridge.chr[pa & 0x1FFF] if selected else 0xFF
         dut.cart_CIRAM_A10.value = (pa >> (11 if self.mirroring == "horizontal" else 10)) & 1
         dut.cart_CIRAM_n_CE.value = int(not pa & 0x2000)
 
 
 class ConsoleHarness(BoardHarness):
-    """The harness for the whole console: the NROM board is in the design,
-    and this answers its ROM ports."""
+    """The harness for the whole console: the cartridge board is in the
+    design, and this answers its ROM ports."""
 
     def __init__(self, dut: Any):
         super().__init__(dut, dut.board)
@@ -351,15 +370,5 @@ class ConsoleHarness(BoardHarness):
 
     def _start_cartridge(self):
         dut = self.dut
-        self._serve_prg()
-        self._serve_chr()
-        cocotb.start_soon(self._serve(self._serve_prg, dut.prg_rom_address))
-        cocotb.start_soon(self._serve(self._serve_chr, dut.chr_rom_address))
-
-    def _serve_prg(self):
-        address = self.dut.prg_rom_address.value
-        self.dut.prg_rom_data.value = self.cartridge.prg[int(address)] if address.is_resolvable else 0xFF
-
-    def _serve_chr(self):
-        address = self.dut.chr_rom_address.value
-        self.dut.chr_rom_data.value = self.cartridge.chr[int(address)] if address.is_resolvable else 0xFF
+        self._serve_rom(dut.prg_rom_address, dut.prg_rom_data, lambda: self.cartridge.prg)
+        self._serve_rom(dut.chr_rom_address, dut.chr_rom_data, lambda: self.cartridge.chr)
